@@ -92,6 +92,11 @@ built or flashed yet on this host because ESP-IDF is not installed.
   partition table, NVS/PHY and slots.
 - Layout generator and unit tests; generated C header with physical and usable
   slot sizes.
+- Host-side test harness for the runtime flash backend with ESP-IDF stubs
+  (`MCUboot/tools/host_tests/esp32_flash_map`); passes with MSVC C11 `/W4 /WX`.
+- Bench flash planner (`MCUboot/tools/esp32_flash_plan.py`) that checks artifact
+  sizes/MCUboot magic and prints an esptool command that leaves NVS, PHY and
+  config untouched.
 - Production nanoCLR flash backend (`MCUboot/port/esp32/flash_map_esp32.c`)
   on `esp_partition`, validating the flashed partition table against the
   generated layout, exercising read/write/erase bounds, sector enumeration
