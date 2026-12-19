@@ -90,7 +90,7 @@
             "cacheVariables": {
                 "TARGET_NAME": "${presetName}",
                 "NF_TARGET_DEFCONFIG": "targets/ESP32/defconfig/ESP32_REV0_MCUBOOT_defconfig",
-                "NF_MCUBOOT_SLOT_SIZE": "0x187000",
+                "NF_MCUBOOT_SLOT_SIZE": "0x17F000",
                 "NF_MCUBOOT_SIGNING_KEY": "${sourceDir}/MCUboot/keys/dev-signing-key.pem"
             }
         },

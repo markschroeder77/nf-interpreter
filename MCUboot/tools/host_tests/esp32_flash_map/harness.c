@@ -17,8 +17,8 @@ static bool g_encrypted = false;
 static unsigned g_erase_bytes = 0;
 
 static esp_partition_t g_partitions[] = {
-    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x30000, 0x188000, "primary"},
-    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x1B8000, 0x188000, "secondary"},
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x30000, 0x180000, "clr_0"},
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x1B0000, 0x180000, "clr_1"},
     {ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x84, 0x346000, 0x5D000, "deploy_0"},
     {ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x84, 0x3A3000, 0x5D000, "deploy_1"},
 };
@@ -88,7 +88,7 @@ int main(void)
     g_partitions[0].address -= 4096;
 
     assert(flash_area_open(FLASH_AREA_IMAGE_0_PRIMARY, &area) == 0);
-    assert(area->fa_off == 0x30000 && area->fa_size == 0x188000);
+    assert(area->fa_off == 0x30000 && area->fa_size == 0x180000);
     assert(flash_area_align(area) == 4);
     assert(flash_area_erased_val(area) == 0xFF);
 
@@ -127,7 +127,7 @@ int main(void)
     assert(all[count - 1].fs_off + all[count - 1].fs_size == 0x5D000);
 
     assert(flash_area_get_sector(area, area->fa_size - 1, &sectors[0]) == 0);
-    assert(sectors[0].fs_off == 0x187000 && sectors[0].fs_size == 4096);
+    assert(sectors[0].fs_off == 0x17F000 && sectors[0].fs_size == 4096);
     assert(flash_area_get_sector(area, area->fa_size, &sectors[0]) == -EINVAL);
 
     assert(flash_area_open(FLASH_AREA_IMAGE_0_PRIMARY, &area) == 0);

@@ -11,10 +11,11 @@
 # placed at 0x9000/0xF000: those addresses are inside the MCUboot image range.
 nvs,       data, nvs,      0x21000,  0x6000,
 phy_init,  data, phy,      0x27000,  0x1000,
-# Primary slot — active nanoCLR image  1568k
-primary,   app,  ota_0,    0x30000,  0x188000,
+# Primary slot — active nanoCLR image  1536k. App partitions must be 64 KB aligned.
+clr_0,     app,  ota_0,    0x30000,  0x180000,
 # Secondary slot — MCUboot upgrade candidate (same size as primary)
-secondary, app,  ota_1,    0x1B8000, 0x188000,
+clr_1,     app,  ota_1,    0x1B0000, 0x180000,
+# 64 KB unused gap 0x330000..0x340000 keeps the existing config partition offset.
 # Config data for Network, Wireless, certificates, user data  24k
 config,    data, littlefs, 0x340000, 0x6000,
 # Deployment area for Managed code — Image 1 primary+secondary (IMAGE_NUMBER=2)  372k each

@@ -23,8 +23,8 @@ SECTOR_SIZE = 0x1000
 PARTITION_TABLE_SIZE = 0x1000
 
 REQUIRED_PARTITIONS = {
-    "primary": ("app", "ota_0"),
-    "secondary": ("app", "ota_1"),
+    "clr_0": ("app", "ota_0"),
+    "clr_1": ("app", "ota_1"),
     "deploy_0": ("data", "0x84"),
     "deploy_1": ("data", "0x84"),
 }
@@ -161,17 +161,22 @@ def validate(layout: Layout) -> list[str]:
         if previous[1] + previous[2] > current[1]:
             errors.append(f"{previous[0]} overlaps {current[0]}")
 
-    primary = by_name.get("primary")
-    secondary = by_name.get("secondary")
+    clr_0 = by_name.get("clr_0")
+    clr_1 = by_name.get("clr_1")
     deploy_0 = by_name.get("deploy_0")
     deploy_1 = by_name.get("deploy_1")
 
-    if primary and secondary and primary.size != secondary.size:
-        errors.append("primary and secondary slots must be the same size for swap-using-move")
+    if clr_0 and clr_1 and clr_0.size != clr_1.size:
+        errors.append("clr_0 and clr_1 slots must be the same size for swap-using-move")
     if deploy_0 and deploy_1 and deploy_0.size != deploy_1.size:
         errors.append("deploy_0 and deploy_1 must be the same size for swap-using-move")
-    if primary and primary.offset < layout.partition_table_offset + PARTITION_TABLE_SIZE:
-        errors.append("primary slot starts inside the partition table")
+    if clr_0 and clr_0.offset < layout.partition_table_offset + PARTITION_TABLE_SIZE:
+        errors.append("clr_0 slot starts inside the partition table")
+
+    # ESP-IDF requires app partitions to be 64 KiB aligned.
+    for app_part in (clr_0, clr_1):
+        if app_part is not None and app_part.offset % 0x10000 != 0:
+            errors.append(f"{app_part.name}: app partition offset must be 64 KiB aligned")
 
     return errors
 
@@ -186,10 +191,10 @@ def render_header(layout: Layout, source: str) -> str:
     guard = f"NF_MCUBOOT_LAYOUT_{variant.upper()}_{flash_mb}MB_H"
 
     slots = (
-        ("NF_MCUBOOT_SLOT_IMG0_PRI", "primary", "primary"),
-        ("NF_MCUBOOT_SLOT_IMG0_SEC", "secondary", "secondary"),
-        ("NF_MCUBOOT_SLOT_IMG1_PRI", "deploy_0", "deploy_0"),
-        ("NF_MCUBOOT_SLOT_IMG1_SEC", "deploy_1", "deploy_1"),
+        ("NF_MCUBOOT_SLOT_IMG0_PRI", "clr_0"),
+        ("NF_MCUBOOT_SLOT_IMG0_SEC", "clr_1"),
+        ("NF_MCUBOOT_SLOT_IMG1_PRI", "deploy_0"),
+        ("NF_MCUBOOT_SLOT_IMG1_SEC", "deploy_1"),
     )
 
     lines = [
@@ -217,14 +222,14 @@ def render_header(layout: Layout, source: str) -> str:
         c_define("NF_MCUBOOT_FLASH_SECTOR_SIZE", SECTOR_SIZE),
         c_define("NF_MCUBOOT_SLOT_TRAILER_SIZE", SECTOR_SIZE),
         "",
-        f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI "{layout.part("primary").name}"',
-        f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_SEC "{layout.part("secondary").name}"',
+        f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI "{layout.part("clr_0").name}"',
+        f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_SEC "{layout.part("clr_1").name}"',
         f'#define NF_MCUBOOT_PARTITION_LABEL_IMG1_PRI "{layout.part("deploy_0").name}"',
         f'#define NF_MCUBOOT_PARTITION_LABEL_IMG1_SEC "{layout.part("deploy_1").name}"',
         "",
     ]
 
-    for prefix, name, _ in slots:
+    for prefix, name in slots:
         part = layout.part(name)
         usable = part.size - SECTOR_SIZE
         lines.extend(

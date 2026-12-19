@@ -8,7 +8,7 @@ paired nanoCLR + deployment updates) without changing the managed library.
 
 - MCUboot replaces the ESP-IDF second-stage bootloader at `0x1000`.
 - Image 0 is nanoCLR. MCUboot validates, swaps and starts it. nanoCLR always
-  executes from Image 0 primary (`primary`).
+  executes from Image 0 primary (`clr_0`).
 - Image 1 is the deployment. MCUboot only validates and swaps it; it never
   executes it. nanoCLR reads the active deployment from Image 1 primary
   (`deploy_0`); Image 1 secondary (`deploy_1`) is staging only.
@@ -28,8 +28,10 @@ paired nanoCLR + deployment updates) without changing the managed library.
 The draft layout was not flashable as written: NVS at `0x9000` and PHY at
 `0xF000` sat inside the range reserved for MCUboot, and the partition table at
 `0x10000` split that range. The corrected layout reserves 124 KiB for MCUboot,
-moves the partition table to `0x20000`, and shrinks each nanoCLR slot by 32 KiB
-to pay for it. Config and deployment offsets are unchanged.
+moves the partition table to `0x20000`, and shrinks each nanoCLR slot to
+1536 KiB. ESP-IDF requires app partitions to be 64 KiB aligned, so the second
+slot cannot start at `0x1B8000`; a 64 KiB gap is left before config so the
+config and deployment offsets remain unchanged.
 
 | Range / partition | Offset | Size |
 |-------------------|--------|------|
@@ -38,8 +40,9 @@ to pay for it. Config and deployment offsets are unchanged.
 | nvs | 0x021000 | 0x006000 |
 | phy_init | 0x027000 | 0x001000 |
 | gap | 0x028000 | 0x008000 |
-| primary (Image 0) | 0x030000 | 0x188000 (1568 KiB) |
-| secondary (Image 0) | 0x1B8000 | 0x188000 |
+| clr_0 (Image 0) | 0x030000 | 0x180000 (1536 KiB) |
+| clr_1 (Image 0) | 0x1B0000 | 0x180000 |
+| gap | 0x330000 | 0x010000 |
 | config (LittleFS) | 0x340000 | 0x006000 |
 | deploy_0 (Image 1) | 0x346000 | 0x05D000 (372 KiB) |
 | deploy_1 (Image 1) | 0x3A3000 | 0x05D000 |
@@ -83,8 +86,10 @@ Recommended bootloader path (not implemented yet):
 4. Confirm the bootloader fits in **124 KiB** before proceeding. If it does
    not, the layout must be redesigned, not flashed across NVS.
 
-This is the main unresolved engineering risk. No bootloader binary has been
-built or flashed yet on this host because ESP-IDF is not installed.
+This is the main unresolved engineering risk. An experimental build of the
+v2.4.0 port against IDF 5.5.6 gets past CMake configuration after path updates,
+but compilation still fails on IDF 5.5 register-header and newlib header
+changes. No MCUboot bootloader binary exists yet.
 
 ## Implemented on the `feature/esp32-ifu` branch
 
@@ -107,20 +112,37 @@ built or flashed yet on this host because ESP-IDF is not installed.
   watchdog (`esp_timer`, resets via `esp_restart` on expiry).
 - Startup trailer snapshot in `app_main`; session registry reset on CLR
   init/uninit.
-- ESP32 block storage uses `primary` / `deploy_0` and exposes only the usable
+- ESP32 block storage uses `clr_0` / `deploy_0` and exposes only the usable
   deployment area, so Wire Protocol and debugger writes cannot erase the
   MCUboot trailer.
 - Fixed move-swap usable-size accounting: `Ifu_UsableSize()` now excludes the
   final trailer sector, and TLV parsing is bounded to the usable area.
 - Dedicated `ESP32_REV0_MCUBOOT` defconfig/preset and IDF sdkconfig with the
   MCUboot layout, offsets and IFU API. Other ESP32 presets are unchanged.
+- Automatic signing of the ESP-IDF application image into
+  `nanoCLR.signed.bin` after the IDF build. The unsigned `nanoCLR.bin` starts
+  with the ESP image header `0xE9`; the signed image starts with the MCUboot
+  header and carries the complete ESP-IDF image as its payload at the chosen
+  header offset.
+
+## Build verification on the host
+
+With ESP-IDF 5.5.6 and the ESP32 toolchain installed locally, the
+`ESP32_REV0_MCUBOOT` preset configures and builds. The built debug nanoCLR is
+1560288 bytes and the signed image is 1560950 bytes (`0x17d176`), leaving
+`0x1e8a` bytes below the usable Image 0 slot of `0x17f000`. That is tight:
+the full default API set leaves roughly 1% physical partition headroom. A
+production target should disable unused APIs or keep a representative app
+size check in CI.
+
+Generated signed image verification: bytes at offset 0 are `3D B8 F3 96`
+(MCUboot magic) and bytes at offset `0x200` are `E9 ...` (the unchanged
+ESP-IDF application header).
 
 ## Not implemented yet
 
-- ESP32 MCUboot bootloader build, image loader and flash backend.
-- Signing/packaging of the ESP-IDF nanoCLR binary into an MCUboot envelope.
-  The standard ESP-IDF output format and the resulting wrapper must be proven
-  before wiring `nf_sign_nanoclr_image()` for ESP32.
+- ESP32 MCUboot bootloader build, image loader and bootloader-side flash
+  backend.
 - Flashing script and restore procedure.
 - Any hardware test on the revision-1.0 4 MB board.
 - CLR+deployment paired-update testing (runtime logic is shared, but depends
@@ -128,12 +150,12 @@ built or flashed yet on this host because ESP-IDF is not installed.
 
 ## Next steps
 
-1. Install ESP-IDF 5.5.6 and build the normal `ESP32_REV0` baseline; back up
-   the board's full 4 MB flash.
-2. Build generic nanoCLR with the new MCUboot sources and sort out compile
-   errors and warnings in upstream bootutil/tinycrypt under Xtensa GCC.
-3. Spike the v2.4.0 bootloader back-port with a standard ESP-IDF-image loader;
-   first milestone is booting the existing nanoCLR through MCUboot with a
-   hand-flashed signed image.
-4. Only then implement image signing and end-to-end deployment updates, using
-   the test sequence in the project plan.
+1. Back up the board's full 4 MB flash and flash the new partition table plus
+   a temporary baseline only when a bootloader exists. Do not flash the stock
+   IDF bootloader from this build: it cannot boot an MCUboot-wrapped nanoCLR.
+2. Finish the v2.4.0 bootloader back-port, including IDF 5.5 header changes
+   and an ESP-IDF standard-image loader, and confirm it fits 124 KiB.
+3. Boot the signed `nanoCLR.signed.bin` through MCUboot with a manually flashed
+   layout, then use the flash planner and test deployment updates.
+4. Pair the bootloader build into the repository/CI and run the failure-mode
+   test sequence.

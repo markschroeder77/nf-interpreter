@@ -76,7 +76,7 @@ def build_command(
         str(bootloader),
         f"0x{parsed.partition_table_offset:x}",
         str(partition_table),
-        f"0x{parsed.part('primary').offset:x}",
+        f"0x{parsed.part('clr_0').offset:x}",
         str(clr),
     ]
 
@@ -124,7 +124,7 @@ def main() -> int:
         errors.extend(
             check_artifact(
                 args.clr,
-                parsed.part("primary").size - layout.SECTOR_SIZE,
+                parsed.part("clr_0").size - layout.SECTOR_SIZE,
                 MCUBOOT_HEADER_MAGIC,
                 "nanoCLR image",
             )

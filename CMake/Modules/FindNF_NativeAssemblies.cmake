@@ -624,6 +624,11 @@ endif()
 
 list(APPEND NF_NativeAssemblies_INCLUDE_DIRS ${TARGET_BASE_LOCATION})
 
+if(NF_FEATURE_HAS_MCUBOOT)
+    # MCUboot_UpdateSession.h includes the generated IFU assembly header
+    list(APPEND NF_NativeAssemblies_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src)
+endif()
+
 include(FindPackageHandleStandardArgs)
 
 FIND_PACKAGE_HANDLE_STANDARD_ARGS(NF_NativeAssemblies DEFAULT_MSG NF_NativeAssemblies_INCLUDE_DIRS NF_NativeAssemblies_SOURCES)

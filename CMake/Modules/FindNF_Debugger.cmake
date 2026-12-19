@@ -9,7 +9,11 @@ list(APPEND NF_Debugger_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src/CLR/Messaging)
 list(APPEND NF_Debugger_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/src/CLR/WireProtocol)
 
 if(NF_FEATURE_HAS_MCUBOOT)
-    list(APPEND NF_Debugger_INCLUDE_DIRS ${mcuboot_SOURCE_DIR}/boot/bootutil/include)
+    list(APPEND NF_Debugger_INCLUDE_DIRS
+        ${mcuboot_SOURCE_DIR}/boot/bootutil/include
+        # MCUboot_UpdateSession.h includes the generated IFU assembly header
+        ${CMAKE_SOURCE_DIR}/src
+    )
 endif()
 
 # source files for nanoFramework Debugger

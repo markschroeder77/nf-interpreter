@@ -317,6 +317,64 @@ macro(nf_add_platform_sources target)
 
 endmacro()
 
+# Wrap the ESP-IDF application image (nanoCLR.bin) in a signed MCUboot image.
+# ESP-IDF emits the app with its own image header (magic 0xE9). mcusign adds
+# the standard MCUboot header at offset 0; the payload after that header is the
+# complete ESP-IDF image, which the ESP32 MCUboot loader starts from the slot.
+function(nf_sign_esp32_nanoclr_image)
+
+    if(NOT DEFINED NF_MCUBOOT_SLOT_SIZE OR "${NF_MCUBOOT_SLOT_SIZE}" STREQUAL "")
+        message(FATAL_ERROR "NF_MCUBOOT_SLOT_SIZE must be set when NF_FEATURE_HAS_MCUBOOT is enabled")
+    endif()
+
+    if(NOT DEFINED NF_MCUBOOT_SIGNING_KEY OR "${NF_MCUBOOT_SIGNING_KEY}" STREQUAL "")
+        message(FATAL_ERROR "NF_MCUBOOT_SIGNING_KEY must be set when NF_FEATURE_HAS_MCUBOOT is enabled")
+    endif()
+
+    find_program(DOTNET_EXECUTABLE dotnet)
+    if(NOT DOTNET_EXECUTABLE)
+        message(FATAL_ERROR "dotnet not found. Install the .NET 10 SDK to sign MCUboot images.")
+    endif()
+
+    execute_process(
+        COMMAND ${DOTNET_EXECUTABLE} tool restore
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        RESULT_VARIABLE TOOL_RESTORE_RESULT
+        OUTPUT_VARIABLE TOOL_RESTORE_OUTPUT
+        ERROR_VARIABLE TOOL_RESTORE_OUTPUT)
+    if(NOT TOOL_RESTORE_RESULT EQUAL 0)
+        message(FATAL_ERROR "'dotnet tool restore' failed:\n${TOOL_RESTORE_OUTPUT}")
+    endif()
+
+    get_filename_component(NANOCLR_SIGNING_KEY "${NF_MCUBOOT_SIGNING_KEY}" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
+
+    set(NANOCLR_UNSIGNED_BIN ${CMAKE_BINARY_DIR}/${NANOCLR_PROJECT_NAME}.bin)
+    set(NANOCLR_SIGNED_BIN ${CMAKE_BINARY_DIR}/${NANOCLR_PROJECT_NAME}.signed.bin)
+    set(NF_NANOCLR_SIGNED_IMAGE_VERSION
+        "${NANOCLR_VERSION_MAJOR}.${NANOCLR_VERSION_MINOR}.${NANOCLR_VERSION_BUILD}+${NANOCLR_VERSION_REVISION}")
+
+    # .bin_timestamp is the output of ESP-IDF's elf2image step and guarantees
+    # nanoCLR.bin exists before mcusign reads it.
+    add_custom_command(
+        OUTPUT ${NANOCLR_SIGNED_BIN}
+        COMMAND
+            ${DOTNET_EXECUTABLE} tool run mcusign -- sign
+            "${NANOCLR_UNSIGNED_BIN}" "${NANOCLR_SIGNED_BIN}"
+            --key "${NANOCLR_SIGNING_KEY}"
+            --align 4
+            --version "${NF_NANOCLR_SIGNED_IMAGE_VERSION}"
+            --header-size "${NF_MCUBOOT_HEADER_SIZE}"
+            --pad-header
+            --slot-size "${NF_MCUBOOT_SLOT_SIZE}"
+        DEPENDS ${CMAKE_BINARY_DIR}/.bin_timestamp
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        COMMENT "Sign nanoCLR with mcusign (MCUboot envelope around ESP-IDF image)"
+        VERBATIM)
+
+    add_custom_target(nf_sign_esp32_nanoclr ALL DEPENDS ${NANOCLR_SIGNED_BIN})
+
+endfunction()
+
 # macro to setup the build for a target
 # mandatory CLR_LINKER_FILE with the path to the linker file for nanoCLR
 # optional CLR_EXTRA_SOURCE_FILES with paths to extra files to be added to the nanoCLR build target
@@ -408,6 +466,10 @@ macro(nf_setup_target_build)
 
     # this where all the **magic** happens with the IDF build
     idf_build_executable(${NANOCLR_PROJECT_NAME}.elf)
+
+    if(NF_FEATURE_HAS_MCUBOOT)
+        nf_sign_esp32_nanoclr_image()
+    endif()
 
 endmacro()
 
@@ -1181,6 +1243,10 @@ macro(nf_clear_output_files_nanoclr)
 
     list(APPEND CLR_BUILD_FILES_TO_REMOVE ${CMAKE_BINARY_DIR}/${NANOCLR_PROJECT_NAME}.bin)
     list(APPEND CLR_BUILD_FILES_TO_REMOVE ${CMAKE_BINARY_DIR}/${NANOCLR_PROJECT_NAME}.elf)
+
+    if(NF_FEATURE_HAS_MCUBOOT)
+        list(APPEND CLR_BUILD_FILES_TO_REMOVE ${CMAKE_BINARY_DIR}/${NANOCLR_PROJECT_NAME}.signed.bin)
+    endif()
 
     add_custom_command(
         TARGET ${NANOCLR_PROJECT_NAME}.elf

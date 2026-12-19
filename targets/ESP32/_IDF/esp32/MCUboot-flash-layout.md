@@ -18,14 +18,18 @@ Generated constants: `MCUboot/port/esp32/mcuboot_layout_esp32_4mb.h`.
 | nvs | data | nvs | 0x021000 | 24 KiB | ESP-IDF NVS |
 | phy_init | data | phy | 0x027000 | 4 KiB | RF calibration |
 | *unused* | — | — | 0x028000 | 32 KiB | reserved gap before the primary slot |
-| primary | app | ota_0 | 0x030000 | 1568 KiB | Image 0 primary — running nanoCLR |
-| secondary | app | ota_1 | 0x1B8000 | 1568 KiB | Image 0 secondary — nanoCLR staging |
+| clr_0 | app | ota_0 | 0x030000 | 1536 KiB | Image 0 primary — running nanoCLR |
+| clr_1 | app | ota_1 | 0x1B0000 | 1536 KiB | Image 0 secondary — nanoCLR staging |
+| *unused* | — | — | 0x330000 | 64 KiB | gap that keeps config at 0x340000 |
 | config | data | littlefs | 0x340000 | 24 KiB | network, certificates, user configuration |
 | deploy_0 | data | 0x84 | 0x346000 | 372 KiB | Image 1 primary — running deployment |
 | deploy_1 | data | 0x84 | 0x3A3000 | 372 KiB | Image 1 secondary — deployment staging |
 
-The partition labels are **`primary`, `secondary`, `deploy_0`, `deploy_1`**. The runtime
-flash backend and the partition CSV must use the same names.
+The partition labels are **`clr_0`, `clr_1`, `deploy_0`, `deploy_1`**. The runtime
+flash backend and the partition CSV must use the same names. `clr_0`/`clr_1` are used
+instead of `primary`/`secondary` because ESP-IDF's partition generator treats those as
+reserved subtype names and warns about them. App partitions must also be 64 KiB aligned,
+which is why the slots are 1536 KiB and a 64 KiB gap remains before config.
 
 ### Why NVS, PHY and the slots moved
 
@@ -38,8 +42,9 @@ image loader and swap support.
 
 The partition table now sits at `0x20000`, immediately after a **124 KiB** MCUboot area at
 `0x1000..0x20000`. NVS and PHY occupy the gap between the table and the primary slot.
-The nanoCLR slots shrink from 1600 KiB to 1568 KiB each to pay for the larger bootloader
-area. The `config` partition at `0x340000` and both deployment slots are **unchanged**.
+The nanoCLR slots shrink from 1600 KiB to 1536 KiB each to pay for the larger bootloader
+area and keep both app slots 64 KiB aligned. The `config` partition at `0x340000` and both
+deployment slots are **unchanged**.
 
 `CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x1000` and
 `CONFIG_PARTITION_TABLE_OFFSET=0x20000` are required.
@@ -62,8 +67,8 @@ That sector is reserved and must not be written as image data.
 
 | Image | Slot | Physical | Usable (`--slot-size`) | Reserved trailer |
 |-------|------|----------|------------------------|------------------|
-| 0 — nanoCLR | primary | 1568 KiB | 1564 KiB | last 4 KiB |
-| 0 — nanoCLR | secondary | 1568 KiB | 1564 KiB | last 4 KiB |
+| 0 — nanoCLR | clr_0 | 1536 KiB | 1532 KiB | last 4 KiB |
+| 0 — nanoCLR | clr_1 | 1536 KiB | 1532 KiB | last 4 KiB |
 | 1 — deployment | deploy_0 | 372 KiB | 368 KiB | last 4 KiB |
 | 1 — deployment | deploy_1 | 372 KiB | 368 KiB | last 4 KiB |
 
@@ -95,7 +100,7 @@ they pass `esp32_layout.py` and have generated headers.
 | File | Flash | Draft strategy | Draft slots | Draft deploy_0+1 each | Validated |
 |------|-------|----------------|-------------|------------------------|-----------|
 | `partitions_nanoclr_mcuboot_2mb.csv` | 2 MB | overwrite-only | 2 × 768 KiB | 212 KiB | no |
-| `partitions_nanoclr_mcuboot_4mb.csv` | 4 MB | swap-using-move | 2 × 1568 KiB | 372 KiB | **yes** |
+| `partitions_nanoclr_mcuboot_4mb.csv` | 4 MB | swap-using-move | 2 × 1536 KiB | 372 KiB | **yes** |
 | `partitions_nanoclr_mcuboot_8mb.csv` | 8 MB | swap-using-move | 2 × 2048 KiB | ~1.9 MiB | no |
 | `partitions_nanoclr_mcuboot_16mb.csv` | 16 MB | swap-using-move | 2 × 2048 KiB | ~5.9 MiB | no |
 
