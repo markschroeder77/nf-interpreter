@@ -99,22 +99,51 @@ MCUboot/port/esp32/bootloader/build_bootloader.ps1 `
   -IdfPath <esp-idf-5.5.6> -IdfToolsPath <espressif-tools>
 ```
 
-It produces `build/mcuboot_bootloader/mcuboot_esp32.bin` (41,232 bytes,
-`0xa110`, well below the 124 KiB ceiling), built with minimum chip revision 1.
+It produces `build/mcuboot_bootloader/mcuboot_esp32.bin` (41,216 bytes,
+`0xa100`, well below the 124 KiB ceiling), built with minimum chip revision 1.
 
-### Hardware bring-up status
+### Hardware bring-up status — MCUboot boots nanoCLR
 
-The bootloader, new partition table and signed nanoCLR were backed up and
-flashed on the revision-1.0 board. It does **not** boot yet: the ROM loads the
-bootloader segments and then repeatedly resets with
-`RTCWDT_RTC_RESET`. No MCUboot or early marker output appears, so execution
-does not reach `main()`. The full 4 MB baseline was restored from the backup
-and the board is working again.
+The bootloader, partition table and signed nanoCLR were backed up and flashed
+on the revision-1.0 board. MCUboot validates the ECDSA-signed image, loads the
+ESP-IDF application using `bootloader_utility_load_boot_image()` and starts
+nanoCLR. `nanoff --listdevices` reports `ESP32_REV0_MCUBOOT @ COM3` after the
+boot completes.
 
-The next work is the early startup path: verify the v2.4 linker/entry layout
-against IDF 5.5 startup assumptions and instrument the reset before `main()`.
-The watchdog reset is an entry/crash problem, not an image-layout or signing
-problem.
+Bring-up fixes that made this work:
+
+- Matched the v2.4 linker memory map to IDF 5.5 (`dram_seg` must stay clear of
+  the ROM stack; DRAM/IROM use the IDF 5.5 regions).
+- Caught `.dram1.*` sections as DRAM data; leaving them out produced an
+  unaligned segment that the ROM loader could not boot.
+- Reduced `MCUBOOT_MAX_IMG_SECTORS` to 386 to fit the trailer in two sectors
+  and avoid a DRAM overflow.
+- Gave Image 1 its own size (`CONFIG_ESP_IMAGE1_SIZE=0x5D000`); the upstream
+  port reused Image 0's size and read past the end of flash.
+- Made the boot decision single-image (`boot_go_for_image_id(..., 0)`) and
+  initialised boot state in that API. Image 1 is not required for booting.
+- **Image 0 header placement:** the ESP32 MMU page size is 64 KiB. A standard
+  ESP-IDF image only loads when its physical start is 64 KiB aligned. The
+  bootloader therefore places the 0x1000-byte MCUboot header in the sector
+  before the app partition:
+  - Image 0 primary MCUboot slot: base `0x2F000`, size `0x181000`
+  - Image 0 secondary MCUboot slot: base `0x1B0000`, size `0x181000`
+  - partition `clr_0` stays at `0x30000` (application starts at the 64 KiB
+    boundary after the header sector), partition size `0x180000`
+  - signer header size is `0x1000`; usable signer size is `0x17E000`
+    (physical 0x181000 minus 2-sector trailer and 1-sector primary padding).
+- The watchdog is set to 30 s because software SHA-256 validation of the
+  1.5 MB image takes about 9 s on this bootloader build.
+- A 64 KiB aligned app currently also needs DAC disabled in the MCUboot
+  defconfig to stay under the usable image size.
+
+**Still to reconcile:** `mcuboot_layout_esp32_4mb.h`, the flash planner and
+the runtime flash/session layout still describe the old one-sector trailer
+and primary base `0x30000`. The boot path works, but runtime `GetImageList`
+for the CLR primary header and IFU session limits must be updated to the
+two-sector trailer and the `0x2F000` MCUboot primary base before testing
+deployment updates. Image 1 usable size is `0x5A000` (0x5D000 physical minus
+2-sector trailer and 1-sector padding).
 
 ## Implemented on the `feature/esp32-ifu` branch
 
@@ -166,21 +195,23 @@ ESP-IDF application header).
 
 ## Not implemented yet
 
-- A bootable bootloader: the current binary reset-loops before `main()`.
+- Reconcile the runtime layout, flash planner, signing docs and generated
+  header with the `0x2F000` primary slot and two-sector trailer described
+  above. Do not run deployment-update tests until this is done.
 - Flashing script and documented restore procedure as a supported tool.
-- Successful hardware boot on the revision-1.0 4 MB board.
-- CLR+deployment paired-update testing (runtime logic is shared, but depends
-  on a bootable MCUboot chain).
+- CLR+deployment paired-update testing (the boot chain now works; runtime
+  session/image layout must be reconciled first).
+- Production-size/signing cleanup and reducing the ~9 s verification time.
 
 ## Next steps
 
 1. Back up the board's full 4 MB flash and flash the new partition table plus
    a temporary baseline only when a bootloader exists. Do not flash the stock
    IDF bootloader from this build: it cannot boot an MCUboot-wrapped nanoCLR.
-2. Fix the bootloader reset loop before `main()`: check the entry/linker layout
-   with IDF 5.5 and add early instrumentation. The binary already fits and
-   carries the standard-image loader.
-3. Boot the signed `nanoCLR.signed.bin` through MCUboot with a manually flashed
-   layout, then use the flash planner and test deployment updates.
+2. Reconcile the runtime layout with the proven bootloader layout (`0x2F000`
+   primary base, two-sector trailers, Image 1 `0x5A000` usable); update the
+   layout generator, runtime flash map/session size and flash planner.
+3. Then test deployment-only IFU end to end (the signed CLR already boots
+   through MCUboot on the revision-1.0 board).
 4. Pair the bootloader build into the repository/CI and run the failure-mode
    test sequence.

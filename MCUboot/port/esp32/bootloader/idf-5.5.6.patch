@@ -1,3 +1,23 @@
+diff --git a/boot/bootutil/src/loader.c b/boot/bootutil/src/loader.c
+index 6edb298..7a5defc 100644
+--- a/boot/bootutil/src/loader.c
++++ b/boot/bootutil/src/loader.c
+@@ -2508,12 +2508,15 @@ boot_go_for_image_id(struct boot_rsp *rsp, uint32_t image_id)
+         FIH_RET(FIH_FAILURE);
+     }
+ 
++    boot_state_init(&boot_data);
++
+ #if BOOT_IMAGE_NUMBER > 1
+     memset(&boot_data.img_mask, 1, BOOT_IMAGE_NUMBER);
+     boot_data.img_mask[image_id] = 0;
+ #endif
+ 
+     FIH_CALL(context_boot_go, fih_rc, &boot_data, rsp);
++    boot_state_clear(&boot_data);
+     FIH_RET(fih_rc);
+ }
+ 
 diff --git a/boot/espressif/CMakeLists.txt b/boot/espressif/CMakeLists.txt
 index e77eca8..4cb3d11 100644
 --- a/boot/espressif/CMakeLists.txt
@@ -148,7 +168,7 @@ index 6e72ced..9d87437 100644
      )
  
 diff --git a/boot/espressif/hal/include/esp32/sdkconfig.h b/boot/espressif/hal/include/esp32/sdkconfig.h
-index 7865bae..41b3409 100644
+index 7865bae..396887c 100644
 --- a/boot/espressif/hal/include/esp32/sdkconfig.h
 +++ b/boot/espressif/hal/include/esp32/sdkconfig.h
 @@ -5,12 +5,17 @@
@@ -172,9 +192,12 @@ index 7865bae..41b3409 100644
  #define CONFIG_ESP32_REV_MAX_FULL 399
  #define CONFIG_ESP_REV_MAX_FULL CONFIG_ESP32_REV_MAX_FULL
  #define CONFIG_SPI_FLASH_ROM_DRIVER_PATCH 1
-@@ -23,7 +28,11 @@
+@@ -21,9 +26,13 @@
+ #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 160
+ #define CONFIG_MCUBOOT 1
  #define NDEBUG 1
- #define CONFIG_BOOTLOADER_WDT_TIME_MS 9000
+-#define CONFIG_BOOTLOADER_WDT_TIME_MS 9000
++#define CONFIG_BOOTLOADER_WDT_TIME_MS 30000
  #define CONFIG_ESP_CONSOLE_UART_BAUDRATE 115200
 +#define CONFIG_ESP_CONSOLE_ROM_SERIAL_PORT_NUM 0
  #define CONFIG_BOOTLOADER_OFFSET_IN_FLASH 0x1000
@@ -207,30 +230,58 @@ index ad6270d..8a3dc61 100644
 +#define ESP_DRAM_LOGI(tag, fmt, ...) ESP_EARLY_LOGI(tag, fmt, ##__VA_ARGS__)
 +#define ESP_DRAM_LOGD(tag, fmt, ...) ESP_EARLY_LOGD(tag, fmt, ##__VA_ARGS__)
 +#define ESP_DRAM_LOGV(tag, fmt, ...) ESP_EARLY_LOGV(tag, fmt, ##__VA_ARGS__)
+diff --git a/boot/espressif/hal/include/mcuboot_config/mcuboot_config.h b/boot/espressif/hal/include/mcuboot_config/mcuboot_config.h
+index d0085dc..0c083e1 100644
+--- a/boot/espressif/hal/include/mcuboot_config/mcuboot_config.h
++++ b/boot/espressif/hal/include/mcuboot_config/mcuboot_config.h
+@@ -133,7 +133,7 @@
+ 
+ /* Default maximum number of flash sectors per image slot; change
+  * as desirable. */
+-#define MCUBOOT_MAX_IMG_SECTORS 512
++#define MCUBOOT_MAX_IMG_SECTORS 386
+ 
+ /* Default number of separately updateable images; change in case of
+  * multiple images. */
 diff --git a/boot/espressif/main.c b/boot/espressif/main.c
-index 3f4d5a0..7a119f9 100644
+index 3f4d5a0..7ec1bfe 100644
 --- a/boot/espressif/main.c
 +++ b/boot/espressif/main.c
-@@ -96,8 +96,11 @@ void do_boot_appcpu(uint32_t img_index, uint32_t slot)
+@@ -177,7 +177,7 @@ int main()
+     /* MCUboot's boot_go validates and checks all images for update and returns
+      * the load information for booting the main image
+      */
+-    FIH_CALL(boot_go, fih_rc, &rsp);
++    FIH_CALL(boot_go_for_image_id, fih_rc, &rsp, IMAGE_INDEX_0);
+     if (FIH_NOT_EQ(fih_rc, FIH_SUCCESS)) {
+         BOOT_LOG_ERR("Unable to find bootable image");
+ #ifdef CONFIG_SECURE_BOOT
+diff --git a/boot/espressif/port/esp32/ld/bootloader.ld b/boot/espressif/port/esp32/ld/bootloader.ld
+index ee23823..628cd71 100644
+--- a/boot/espressif/port/esp32/ld/bootloader.ld
++++ b/boot/espressif/port/esp32/ld/bootloader.ld
+@@ -16,10 +16,10 @@ MEMORY
+   iram_loader_seg (RWX) :           org = 0x400AB900, len = 0x6500
+ #else
+   /* iram_loader_seg is currently placed on APP_CPU cache IRAM address range */
+-  iram_loader_seg (RWX) :           org = 0x40078000, len = 0x6500
++  iram_loader_seg (RWX) :           org = 0x40078000, len = 0x8000
+ #endif
+-  iram_seg (RWX) :                  org = 0x40090000, len = 0x9000
+-  dram_seg (RW) :                   org = 0x3FFF4700, len = 0xB900
++  iram_seg (RWX) :                  org = 0x40080400, len = 0xFC00
++  dram_seg (RW) :                   org = 0x3FFF0000, len = 0x8000
  }
- #endif
  
-+extern int ets_printf(const char *fmt, ...);
-+
- int main()
- {
-+    ets_printf("NF-MCUBOOT-ENTER\r\n");
-     if (bootloader_init() != ESP_OK) {
-         FIH_PANIC;
-     }
-@@ -156,6 +159,7 @@ int main()
-     }
- #endif
- 
-+    ets_printf("NF-MCUBOOT-INIT-OK\r\n");
-     os_heap_init();
- 
-     struct boot_rsp rsp;
+ /*  Default entry point:  */
+@@ -124,6 +124,7 @@ SECTIONS
+     _data_start = ABSOLUTE(.);
+     *(.data)
+     *(.data.*)
++    *(.dram1 .dram1.*) /* catch stray DRAM_ATTR, required by IDF 5.5 */
+     *(.gnu.linkonce.d.*)
+     *(.data1)
+     *(.sdata)
 diff --git a/boot/espressif/port/esp_loader.c b/boot/espressif/port/esp_loader.c
 index 8180bc5..0e34498 100644
 --- a/boot/espressif/port/esp_loader.c
@@ -449,3 +500,32 @@ index 8180bc5..0e34498 100644
 +    bootloader_reset();
  }
 -#endif
+diff --git a/boot/espressif/port/esp_mcuboot.c b/boot/espressif/port/esp_mcuboot.c
+index a287310..3b3ad22 100644
+--- a/boot/espressif/port/esp_mcuboot.c
++++ b/boot/espressif/port/esp_mcuboot.c
+@@ -61,6 +61,7 @@ _Static_assert(IS_ALIGNED(FLASH_BUFFER_SIZE, 4), "Buffer size for SPI Flash oper
+ #define IMAGE1_SECONDARY_START_ADDRESS CONFIG_ESP_IMAGE1_SECONDARY_START_ADDRESS
+ #endif
+ #define APPLICATION_SIZE CONFIG_ESP_APPLICATION_SIZE
++#define IMAGE1_SIZE CONFIG_ESP_IMAGE1_SIZE
+ 
+ #ifdef CONFIG_ESP_BOOT_SWAP_USING_SCRATCH
+ #define SCRATCH_OFFSET CONFIG_ESP_SCRATCH_OFFSET
+@@ -95,14 +96,14 @@ static const struct flash_area primary_img1 = {
+     .fa_id = FLASH_AREA_IMAGE_PRIMARY(1),
+     .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
+     .fa_off = IMAGE1_PRIMARY_START_ADDRESS,
+-    .fa_size = APPLICATION_SIZE,
++    .fa_size = IMAGE1_SIZE,
+ };
+ 
+ static const struct flash_area secondary_img1 = {
+     .fa_id = FLASH_AREA_IMAGE_SECONDARY(1),
+     .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
+     .fa_off = IMAGE1_SECONDARY_START_ADDRESS,
+-    .fa_size = APPLICATION_SIZE,
++    .fa_size = IMAGE1_SIZE,
+ };
+ #endif
+ 

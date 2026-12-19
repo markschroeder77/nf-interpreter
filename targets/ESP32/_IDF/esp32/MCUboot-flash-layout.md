@@ -5,6 +5,13 @@ MCUboot replaces the ESP-IDF second-stage bootloader. The partition table select
 > **Status:** only the 4 MB layout has been through the layout validator
 > (`MCUboot/tools/esp32_layout.py`) and has a generated C header. The other sizes
 > below still reflect the original draft and must be validated before use.
+>
+> **Boot-tested update:** MCUboot boots nanoCLR with Image 0 primary base
+> `0x2F000` / size `0x181000` and secondary base `0x1B0000` / size `0x181000`,
+> header size `0x1000` and two 4 KiB trailer sectors. The partition table still
+> starts `clr_0` at `0x30000` (64 KiB aligned) and `clr_1` at `0x1B0000`.
+> See `MCUboot/docs/esp32-ifu-port.md`; the table below and the generated
+> runtime header still need reconciliation to that boot-tested layout.
 
 ## 4 MB layout (validated)
 
