@@ -244,7 +244,7 @@ index d0085dc..0c083e1 100644
  /* Default number of separately updateable images; change in case of
   * multiple images. */
 diff --git a/boot/espressif/main.c b/boot/espressif/main.c
-index 3f4d5a0..7ec1bfe 100644
+index 3f4d5a0..d45563b 100644
 --- a/boot/espressif/main.c
 +++ b/boot/espressif/main.c
 @@ -177,7 +177,7 @@ int main()
@@ -256,6 +256,29 @@ index 3f4d5a0..7ec1bfe 100644
      if (FIH_NOT_EQ(fih_rc, FIH_SUCCESS)) {
          BOOT_LOG_ERR("Unable to find bootable image");
  #ifdef CONFIG_SECURE_BOOT
+@@ -186,6 +186,22 @@ int main()
+         FIH_PANIC;
+     }
+ 
++#if (MCUBOOT_IMAGE_NUMBER > 1)
++    // rsp.br_hdr points into the loader state, which the next pass reinitialises.
++    struct image_header clrHeader = *rsp.br_hdr;
++    rsp.br_hdr = &clrHeader;
++
++    // Image 1 (deployment) is data for nanoCLR, not bootable firmware. Run its
++    // update pass so a staged deployment is swapped in; an empty or invalid
++    // deployment must not prevent nanoCLR from booting.
++    struct boot_rsp deployRsp;
++    FIH_DECLARE(deploy_rc, FIH_FAILURE);
++    FIH_CALL(boot_go_for_image_id, deploy_rc, &deployRsp, IMAGE_INDEX_1);
++    if (FIH_NOT_EQ(deploy_rc, FIH_SUCCESS)) {
++        BOOT_LOG_ERR("Image 1 boot pass failed (%d); booting nanoCLR", (int)deploy_rc);
++    }
++#endif
++
+ #ifdef CONFIG_SECURE_BOOT
+     /* Step 3 (see above for full description):
+      *   3) Burn EFUSE to enable Secure Boot V2.
 diff --git a/boot/espressif/port/esp32/ld/bootloader.ld b/boot/espressif/port/esp32/ld/bootloader.ld
 index ee23823..628cd71 100644
 --- a/boot/espressif/port/esp32/ld/bootloader.ld

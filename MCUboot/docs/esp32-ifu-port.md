@@ -104,8 +104,8 @@ MCUboot/port/esp32/bootloader/build_bootloader.ps1 `
   -IdfPath <esp-idf-5.5.6> -IdfToolsPath <espressif-tools>
 ```
 
-It produces `build/mcuboot_bootloader/mcuboot_esp32.bin` (41,216 bytes,
-`0xa100`, well below the 124 KiB ceiling), built with minimum chip revision 1.
+It produces `build/mcuboot_bootloader/mcuboot_esp32.bin` (41,328 bytes,
+`0xa170`, well below the 124 KiB ceiling), built with minimum chip revision 1.
 
 ### Hardware bring-up status — MCUboot boots nanoCLR
 
@@ -125,8 +125,15 @@ Bring-up fixes that made this work:
   and avoid a DRAM overflow.
 - Gave Image 1 its own size (`CONFIG_ESP_IMAGE1_SIZE=0x5D000`); the upstream
   port reused Image 0's size and read past the end of flash.
-- Made the boot decision single-image (`boot_go_for_image_id(..., 0)`) and
-  initialised boot state in that API. Image 1 is not required for booting.
+- **Two boot passes, image 0 first and image 1 second.** The boot decision
+  (`boot_go_for_image_id(..., 0)`) runs first so nanoCLR can boot even when
+  Image 1 is empty or invalid. A second `boot_go_for_image_id(..., 1)` pass
+  then performs the deployment-only swap; its failure is logged and ignored.
+  With only the image-0 pass, staged deployment swaps were never executed and
+  an unconfirmed Image 1 could not be reverted by MCUboot at boot.
+- The image-0 response header is copied out of the loader state before the
+  second pass reinitialises it, so the ESP-IDF app loader still receives the
+  validated image-0 header.
 - **Image 0 header placement:** the ESP32 MMU page size is 64 KiB. A standard
   ESP-IDF image only loads when its physical start is 64 KiB aligned. The
   bootloader therefore places the 0x1000-byte MCUboot header in the sector
@@ -200,7 +207,7 @@ at `0x2F000` and enforces the usable limits above.
 
 With ESP-IDF 5.5.6 and the ESP32 toolchain installed locally, the
 `ESP32_REV0_MCUBOOT` preset configures and builds. The current debug nanoCLR
-signed image is 1561878 bytes (`0x17d516`), leaving `0xaea` bytes below the
+signed image is 1561943 bytes (`0x17d557`), leaving `0xaa9` bytes below the
 usable Image 0 slot of `0x17E000` (1528 KiB). That is tight: the full default
 API set leaves less than 1% physical slot headroom. A production target should
 disable unused APIs or keep a representative app size check in CI.
@@ -209,19 +216,79 @@ Generated signed image verification: bytes at offset 0 are `3D B8 F3 96`
 (MCUboot magic) and bytes at offset `0x1000` are `E9 ...` (the unchanged
 ESP-IDF application header).
 
-## Not implemented yet
+Host checks passing: `python -m unittest discover -s MCUboot/tools -p "test_*.py"`
+(16 tests) and the MSVC C11 `/W4 /WX` host flash-map harness
+(`MCUboot/tools/host_tests/esp32_flash_map`), which now includes unencrypted
+unaligned raw flash writes.
 
-- Flashing script and documented restore procedure as a supported tool.
-- Deployment IFU hardware tests: `GetImageList`/`GetStatus`, staged deployment
-  update, reboot/confirm, rollback on failure.
-- CLR + deployment paired-update testing (`RequestUpdate`).
-- Production-size/signing cleanup and reducing the ~9 s verification time.
+## Deployment-only IFU hardware verification (2026-12-20)
+
+Hardware: ESP32-D0WDQ6 rev v1.0, 4 MB flash, COM3, `ESP32_REV0_MCUBOOT`.
+Serial capture: 921600 baud after nanoCLR starts (115200 for bootloader logs).
+Test apps use `Console.WriteLine` diagnostics and a locally built CoreLibrary
+matching the firmware native contract hash (`0xFA2C3415`); NuGet
+`CoreLibrary 2.0.0-preview.137` has a different hash and fails CLR load.
+
+Test deployments:
+
+- A (`1.0.0.0`) flashed at `deploy_0=0x346000` as a signed MCUboot envelope.
+  It embeds the signed B release image and uses only the official
+  `nanoFramework.Runtime.InFieldUpdate` managed API to stage it: 4096-byte
+  chunks, intentionally pauses mid-session (`AbortUpdateSession(session, false)`),
+  calls `ResumeUpdateSession(..., expectedHeader, out session)`, resends from
+  `session.NextOffset / 4096`, completes, and calls `RequestReboot()`.
+- B (`1.1.0.0`) boots, reports `GetStatus(Deployment) == Testing`,
+  calls `ConfirmDeploymentImage()`.
+- B2 (`1.2.0.0`) has `[DeploymentConfirmationTimeout(8)]` on `Main` and never
+  confirms.
+
+Observed and verified on hardware:
+
+1. **Happy path, staging + pause/resume:** `GetImageList()` reported nanoCLR
+   primary `0.9.99.999` and deployment primary `1.0.0.0` valid/active/
+   confirmed/bootable. `GetStatus(Deployment) == Confirmed` (0).
+   `StartUpdateSession` Success; chunks 0..6 stored; pause at 25012 bytes
+   returned Success; `ResumeUpdateSession` returned Success with
+   `NextOffset=24576` and `IsResumed=True`; A resent from chunk 6; all 49943
+   bytes stored; `CompleteUpdateSession` Success; staged image list showed
+   deployment secondary `1.1.0.0` Valid/Pending; `GetStatus(Deployment) ==
+   TestPending` (2); `RequestReboot()`.
+2. **Test boot + confirm:** MCUboot swapped `deploy_0`/`deploy_1`, B
+   `1.1.0.0` booted with `GetStatus(Deployment) == Testing` (4), image list
+   showed primary `1.1.0.0` Active/Unconfirmed/Rollback and secondary
+   `1.0.0.0` Confirmed. `ConfirmDeploymentImage()` returned `True`;
+   `GetStatus(Deployment) == Confirmed` (0).
+3. **Hash mismatch rejection:** staging a signed B2 image with one payload
+   byte flipped caused `CompleteUpdateSession` to return
+   `HashMismatch` (12). No reboot was requested; A `1.0.0.0` stayed active
+   and confirmed.
+4. **Confirmation timeout + automatic revert:** staging valid B2 `1.2.0.0`
+   and rebooting booted B2 with `Testing` (4) and log
+   `Deployment must be confirmed within 8 s or it will be reverted`.
+   B2 did not confirm. After 8 s the esp_timer watchdog reset the chip
+   automatically; MCUboot reverted the deployment. A `1.0.0.0` booted again as
+   primary Active/Confirmed; secondary held B2 `1.2.0.0` Valid/not pending.
+
+Fixes found by these hardware tests:
+
+- **Unaligned raw flash writes:** the runtime `flash_area_write()` rejected
+  offsets/lengths not aligned to `flash_area_align()`. The signed B2 data
+  image is 49943 bytes (not a multiple of 4), so unencrypted `esp_flash_write`
+  must accept arbitrary offsets/lengths. The check remains only when
+  `esp_flash_encryption_enabled()` (16-byte alignment on original ESP32);
+  host harness covers both paths.
+- **Attribute parser boxed value:** `ReadDeploymentConfirmationTimeout()` read
+  `value->m_value.NumericByRef()` directly, which got a heap/pointer-like
+  value and armed the watchdog for `1073628988 s`. `ReadNumericValue()` boxes
+  numeric constructor arguments in a value-type object; the fix reads
+  `boxedValue[1].NumericByRefConst().u4` after validating the boxed value
+  header, producing the correct `8 s` on hardware.
+
+## Still pending
+
+- Paired CLR + deployment updates (`UpdateManager.RequestUpdate`) and their
+  paired confirmation/revert tests.
+- Production-size/signing cleanup and reducing the ~9 s software SHA-256
+  verification time.
 - Serial recovery (SMP/mcumgr) as a later extra.
-
-## Next steps
-
-1. Test deployment-only IFU end to end: status/image list, start/resume/write/
-   complete, reboot into testing, confirm, and failure/rollback paths.
-2. Test paired CLR + deployment updates and confirmation timeout.
-3. Pair the bootloader build into the repository/CI and run the failure-mode
-   test sequence.
+- Flashing script / documented restore procedure as a supported tool.

@@ -13,7 +13,9 @@
 //   No dedicated scratch area is required — MCUboot moves sectors within the
 //   flash address space during a swap.
 //
-// Write alignment: 4 bytes standard; 32 bytes when flash encryption is enabled.
+// Write alignment: 4 bytes for MCUboot trailer/status and resume boundaries;
+// unencrypted raw flash writes accept any byte offset and length. Encrypted
+// writes require 16-byte alignment on the original ESP32.
 
 #ifndef MCUBOOT_ESP32_CONFIG_H
 #define MCUBOOT_ESP32_CONFIG_H

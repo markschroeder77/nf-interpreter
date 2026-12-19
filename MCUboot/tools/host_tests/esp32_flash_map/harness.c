@@ -144,6 +144,13 @@ int main(void)
     assert(flash_area_read(area, 0, buf, sizeof(buf)) == 0);
     assert(buf[0] == 0xA5 && buf[31] == 0xA5);
 
+    // Unencrypted raw flash writes accept arbitrary byte offsets and lengths.
+    memset(buf, 0x5A, sizeof(buf));
+    assert(flash_area_write(area, 33, buf, 17) == 0);
+    memset(buf, 0, sizeof(buf));
+    assert(flash_area_read(area, 33, buf, 17) == 0);
+    assert(buf[0] == 0x5A && buf[16] == 0x5A);
+
     // Encrypted writes require 16-byte alignment/length.
     g_encrypted = true;
     assert(flash_area_align(area) == 16);

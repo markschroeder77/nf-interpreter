@@ -546,7 +546,15 @@ static uint32_t ReadDeploymentConfirmationTimeout()
         return 0;
     }
 
-    return value->m_value.NumericByRef().u4;
+    // ReadNumericValue() boxes the constructor argument into a value-type object:
+    // the numeric payload is the second heap block after the boxed object header.
+    const CLR_RT_HeapBlock *boxedValue = value->m_value.Dereference();
+    if (boxedValue == nullptr || boxedValue->DataType() != DATATYPE_VALUETYPE || boxedValue->DataSize() < 2)
+    {
+        return 0;
+    }
+
+    return boxedValue[1].NumericByRefConst().u4;
 }
 
 // An unconfirmed deployment that can't start will never confirm itself: reset so MCUboot reverts it.

@@ -266,11 +266,9 @@ int flash_area_write(const struct flash_area *area, uint32_t off, const void *sr
         return -EINVAL;
     }
 
-    // The raw flash APIs require offsets and lengths aligned to the write
-    // block. Unaligned programming is rejected instead of being silently
-    // accepted.
-    uint32_t align = flash_area_align(area);
-    if ((off % align) != 0 || (len % align) != 0)
+    // Unencrypted esp_flash_write accepts any offset and length. On-chip flash
+    // encryption requires 16-byte aligned encrypted writes on the original ESP32.
+    if (esp_flash_encryption_enabled() && ((off % 16U) != 0 || (len % 16U) != 0))
     {
         return -EINVAL;
     }
