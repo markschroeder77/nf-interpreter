@@ -78,12 +78,13 @@ Rules enforced by the registry:
 
 For swap-using-offset, `Ifu_UsableSize(fa) = fa_size - 2 * Ifu_ImageOffset(fa)`: one
 sector is skipped at the start and the primary reserves one for the swap trailer. For
-swap-using-move and overwrite-only, the image starts at 0 and the final sector of the slot
-is reserved as the MCUboot trailer, so `Ifu_UsableSize(fa) = fa_size - size of the last
-sector`. `Ifu_ReadSlotInfo()` reads secondary-slot headers at `Ifu_ImageOffset(fa)`; the
+swap-using-move, the image starts at 0 and the final sector of the slot is reserved as
+the MCUboot trailer, so `Ifu_UsableSize(fa) = fa_size - size of the last sector`.
+`Ifu_ReadSlotInfo()` reads secondary-slot headers at `Ifu_ImageOffset(fa)`; the
 bootloader media importer writes there; the session registry writes there. Primary slots
 always hold the image at offset 0. The trailer sector is never part of the usable image
-area, including when reading TLV data.
+area, including when reading TLV data. Overwrite-only keeps the historical formula and
+must be checked separately before that strategy is used on a new layout.
 
 ## Resume without a persistent record
 
