@@ -86,12 +86,35 @@ Recommended bootloader path (not implemented yet):
 4. Confirm the bootloader fits in **124 KiB** before proceeding. If it does
    not, the layout must be redesigned, not flashed across NVS.
 
-This is the main unresolved engineering risk. An experimental build of the
-v2.4.0 port against IDF 5.5.6 gets past CMake configuration after path updates
-and fixes for the newlib configuration (`CONFIG_LIBC_NEWLIB`) and a few
-headers. Compilation still fails where IDF 5.5 moved or removed headers such as
-`soc/rtc.h`, which the old bootloader-support sources include. No MCUboot
-bootloader binary exists yet.
+The v2.4.0 Espressif port now builds against IDF 5.5.6 with the compatibility
+patch and a standard ESP-IDF application loader. `start_cpu0_image()` constructs
+a one-entry bootloader state pointing at `slot + ih_hdr_size` and calls IDF's
+`bootloader_utility_load_boot_image()`, so the normal ESP-IDF image in the
+MCUboot payload is loaded, mapped and entered. Flash encryption is disabled.
+
+Build the binary with:
+
+```powershell
+MCUboot/port/esp32/bootloader/build_bootloader.ps1 `
+  -IdfPath <esp-idf-5.5.6> -IdfToolsPath <espressif-tools>
+```
+
+It produces `build/mcuboot_bootloader/mcuboot_esp32.bin` (41,232 bytes,
+`0xa110`, well below the 124 KiB ceiling), built with minimum chip revision 1.
+
+### Hardware bring-up status
+
+The bootloader, new partition table and signed nanoCLR were backed up and
+flashed on the revision-1.0 board. It does **not** boot yet: the ROM loads the
+bootloader segments and then repeatedly resets with
+`RTCWDT_RTC_RESET`. No MCUboot or early marker output appears, so execution
+does not reach `main()`. The full 4 MB baseline was restored from the backup
+and the board is working again.
+
+The next work is the early startup path: verify the v2.4 linker/entry layout
+against IDF 5.5 startup assumptions and instrument the reset before `main()`.
+The watchdog reset is an entry/crash problem, not an image-layout or signing
+problem.
 
 ## Implemented on the `feature/esp32-ifu` branch
 
@@ -143,10 +166,9 @@ ESP-IDF application header).
 
 ## Not implemented yet
 
-- ESP32 MCUboot bootloader build, image loader and bootloader-side flash
-  backend.
-- Flashing script and restore procedure.
-- Any hardware test on the revision-1.0 4 MB board.
+- A bootable bootloader: the current binary reset-loops before `main()`.
+- Flashing script and documented restore procedure as a supported tool.
+- Successful hardware boot on the revision-1.0 4 MB board.
 - CLR+deployment paired-update testing (runtime logic is shared, but depends
   on a bootable MCUboot chain).
 
@@ -155,8 +177,9 @@ ESP-IDF application header).
 1. Back up the board's full 4 MB flash and flash the new partition table plus
    a temporary baseline only when a bootloader exists. Do not flash the stock
    IDF bootloader from this build: it cannot boot an MCUboot-wrapped nanoCLR.
-2. Finish the v2.4.0 bootloader back-port, including IDF 5.5 header changes
-   and an ESP-IDF standard-image loader, and confirm it fits 124 KiB.
+2. Fix the bootloader reset loop before `main()`: check the entry/linker layout
+   with IDF 5.5 and add early instrumentation. The binary already fits and
+   carries the standard-image loader.
 3. Boot the signed `nanoCLR.signed.bin` through MCUboot with a manually flashed
    layout, then use the flash planner and test deployment updates.
 4. Pair the bootloader build into the repository/CI and run the failure-mode
