@@ -79,6 +79,22 @@
             }
         },
         {
+            "name": "ESP32_REV0_MCUBOOT",
+            "description": "Classic ESP32 rev1.0 4MB, MCUboot two-image IFU layout",
+            "inherits": [
+                "xtensa-esp32-preset",
+                "user-tools-repos",
+                "user-prefs"
+            ],
+            "hidden": false,
+            "cacheVariables": {
+                "TARGET_NAME": "${presetName}",
+                "NF_TARGET_DEFCONFIG": "targets/ESP32/defconfig/ESP32_REV0_MCUBOOT_defconfig",
+                "NF_MCUBOOT_SLOT_SIZE": "0x187000",
+                "NF_MCUBOOT_SIGNING_KEY": "${sourceDir}/MCUboot/keys/dev-signing-key.pem"
+            }
+        },
+        {
             "name": "ESP32_REV3",
             "inherits": [
                 "xtensa-esp32-preset",
@@ -577,6 +593,12 @@
             "name": "ESP32_REV0",
             "displayName": "ESP32_REV0",
             "configurePreset": "ESP32_REV0"
+        },
+        {
+            "inherits": "base-user",
+            "name": "ESP32_REV0_MCUBOOT",
+            "displayName": "ESP32_REV0_MCUBOOT",
+            "configurePreset": "ESP32_REV0_MCUBOOT"
         },
         {
             "inherits": "base-user",

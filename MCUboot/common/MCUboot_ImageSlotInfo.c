@@ -73,9 +73,25 @@ uint32_t Ifu_ImageOffset(const struct flash_area *fa)
 
 uint32_t Ifu_UsableSize(const struct flash_area *fa)
 {
+#if defined(MCUBOOT_SWAP_USING_MOVE)
+    // Move-swap keeps its status trailer in the final sector of each slot. That
+    // sector is not part of the image area: the signer must use the reduced slot
+    // size and payload writes must stop before it.
+    struct flash_sector lastSector;
+
+    if (fa->fa_size == 0U || flash_area_get_sector(fa, fa->fa_size - 1U, &lastSector) != 0)
+    {
+        return 0U;
+    }
+
+    return (fa->fa_size > lastSector.fs_size) ? (fa->fa_size - lastSector.fs_size) : 0U;
+#else
+    // Swap-using-offset skips one sector at the start of the secondary and
+    // reserves one sector for the primary trailer.
     uint32_t reserved = 2U * Ifu_ImageOffset(fa);
 
     return (fa->fa_size > reserved) ? (fa->fa_size - reserved) : 0U;
+#endif
 }
 
 uint32_t Ifu_ImageHashedSize(const struct image_header *hdr)
@@ -95,10 +111,12 @@ uint32_t Ifu_ImageHashedSize(const struct image_header *hdr)
 int Ifu_ReadImageHashTlv(const struct flash_area *fa, uint32_t base, const struct image_header *hdr, uint8_t digest[32])
 {
     uint32_t hashed = Ifu_ImageHashedSize(hdr);
+    // Never parse into the reserved swap-status trailer.
+    uint32_t usable = Ifu_UsableSize(fa);
     struct image_tlv_info tlvInfo;
 
-    if (hashed == 0U || base > fa->fa_size || hashed > fa->fa_size - base ||
-        fa->fa_size - base - hashed < sizeof(tlvInfo))
+    if (hashed == 0U || base > usable || hashed > usable - base ||
+        usable - base - hashed < sizeof(tlvInfo))
     {
         return IFU_IMAGE_TLV_NO_INFO;
     }
@@ -114,7 +132,7 @@ int Ifu_ReadImageHashTlv(const struct flash_area *fa, uint32_t base, const struc
     uint32_t pos = tlvOff + sizeof(tlvInfo);
     uint32_t end = tlvOff + tlvInfo.it_tlv_tot;
 
-    if (end < tlvOff || end > fa->fa_size)
+    if (end < tlvOff || end > usable)
     {
         return IFU_IMAGE_TLV_NOT_FOUND;
     }

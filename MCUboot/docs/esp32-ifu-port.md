@@ -1,0 +1,134 @@
+# ESP32 In-Field Update port — design and bring-up status
+
+Target: classic ESP32-D0WDQ6 **revision 1.0**, 4 MB flash, ESP-IDF **5.5.6**.
+Goal: support `nanoFramework.Runtime.InFieldUpdate` (deployment first, then
+paired nanoCLR + deployment updates) without changing the managed library.
+
+## Architecture
+
+- MCUboot replaces the ESP-IDF second-stage bootloader at `0x1000`.
+- Image 0 is nanoCLR. MCUboot validates, swaps and starts it. nanoCLR always
+  executes from Image 0 primary (`primary`).
+- Image 1 is the deployment. MCUboot only validates and swaps it; it never
+  executes it. nanoCLR reads the active deployment from Image 1 primary
+  (`deploy_0`); Image 1 secondary (`deploy_1`) is staging only.
+- Both images use the standard MCUboot header/TLV envelope expected by the
+  managed IFU library and `mcusign`.
+- The payload of Image 0 is a normal ESP-IDF application image. The ESP32
+  bootloader must validate the outer MCUboot envelope and then start the inner
+  ESP-IDF app. It must not require a second, Espressif-specific load header.
+- Swap strategy is **using move**, with the last 4 KiB sector of each slot
+  reserved as the MCUboot trailer.
+- The nanoCLR side and the bootloader use separate flash backends:
+  `esp_partition` in nanoCLR, low-level bootloader flash APIs before ESP-IDF
+  starts. Slot addresses come from one generated layout header.
+
+### Flash layout (4 MB)
+
+The draft layout was not flashable as written: NVS at `0x9000` and PHY at
+`0xF000` sat inside the range reserved for MCUboot, and the partition table at
+`0x10000` split that range. The corrected layout reserves 124 KiB for MCUboot,
+moves the partition table to `0x20000`, and shrinks each nanoCLR slot by 32 KiB
+to pay for it. Config and deployment offsets are unchanged.
+
+| Range / partition | Offset | Size |
+|-------------------|--------|------|
+| MCUboot | 0x001000 | 0x01F000 (124 KiB max) |
+| partition table | 0x020000 | 0x001000 |
+| nvs | 0x021000 | 0x006000 |
+| phy_init | 0x027000 | 0x001000 |
+| gap | 0x028000 | 0x008000 |
+| primary (Image 0) | 0x030000 | 0x188000 (1568 KiB) |
+| secondary (Image 0) | 0x1B8000 | 0x188000 |
+| config (LittleFS) | 0x340000 | 0x006000 |
+| deploy_0 (Image 1) | 0x346000 | 0x05D000 (372 KiB) |
+| deploy_1 (Image 1) | 0x3A3000 | 0x05D000 |
+
+Generated layout: `MCUboot/port/esp32/mcuboot_layout_esp32_4mb.h`.
+Validation/generation tool: `MCUboot/tools/esp32_layout.py`.
+
+**Initial migration warning:** NVS and PHY move, so their previous contents are
+lost when the new partition table is flashed. Back up the full flash first.
+The config partition at `0x340000` is not overwritten.
+
+## Why not the upstream Espressif MCUboot port as-is
+
+Checked against upstream MCUboot `v2.5.0` and `v2.4.0`:
+
+- **`v2.5.0` requires ESP-IDF 6.0.0.** Its standalone build rejects IDF 5.5.6
+  and references 31 source/include paths that do not exist in 5.5.6.
+- **`v2.4.0` is the practical base for IDF 5.5.6.** It still uses the IDF 5.x
+  component layout; only a few path/name drifts and the exact version check
+  need patching.
+- **Upstream's app loader is not compatible with a normal ESP-IDF app.** It
+  expects an `esp_image_load_header_t` (magic `0xace637d3`) with one contiguous
+  IRAM range, one DRAM range and I/O mapping performed by the application. A
+  standard `mcusign`-signed nanoCLR contains an ESP-IDF image (magic `0xE9`,
+  multiple segments) and relies on the bootloader to map DROM/IROM.
+- **Upstream assumes ESP32 revision 3 / ECO3.** For revision 1.0, the
+  `sdkconfig.h` revision defaults and `ESP_MIN_REVISION` need a deliberate
+  override. Hardware secure boot/flash encryption paths should stay disabled
+  on this board during bring-up.
+- Upstream's 4 MB example layout does not match nanoFramework's slots.
+
+Recommended bootloader path (not implemented yet):
+
+1. Base the bootloader scaffolding on MCUboot `v2.4.0` `boot/espressif`,
+   back-ported to IDF 5.5.6 and revision 1.0.
+2. Keep MCUboot bootutil, ECDSA/tinycrypt and the flash backend for
+   verification and moving swaps.
+3. Replace the upstream app loader with an IDF 5.5.6 standard-image loader
+   that maps DROM/IROM, copies RAM segments and enters the existing nanoCLR
+   application from `slot + MCUboot header size`.
+4. Confirm the bootloader fits in **124 KiB** before proceeding. If it does
+   not, the layout must be redesigned, not flashed across NVS.
+
+This is the main unresolved engineering risk. No bootloader binary has been
+built or flashed yet on this host because ESP-IDF is not installed.
+
+## Implemented on the `feature/esp32-ifu` branch
+
+- Validated 4 MB MCUboot partition CSV with non-overlapping bootloader,
+  partition table, NVS/PHY and slots.
+- Layout generator and unit tests; generated C header with physical and usable
+  slot sizes.
+- Production nanoCLR flash backend (`MCUboot/port/esp32/flash_map_esp32.c`)
+  on `esp_partition`, validating the flashed partition table against the
+  generated layout, exercising read/write/erase bounds, sector enumeration
+  and encrypted-write alignment.
+- Runtime integration into the ESP32 build via `FindMCUboot` and
+  `targets/ESP32/_nanoCLR/CMakeLists.txt` (disabled for normal builds).
+- FreeRTOS implementation of session locking and the deployment confirmation
+  watchdog (`esp_timer`, resets via `esp_restart` on expiry).
+- Startup trailer snapshot in `app_main`; session registry reset on CLR
+  init/uninit.
+- ESP32 block storage uses `primary` / `deploy_0` and exposes only the usable
+  deployment area, so Wire Protocol and debugger writes cannot erase the
+  MCUboot trailer.
+- Fixed move-swap usable-size accounting: `Ifu_UsableSize()` now excludes the
+  final trailer sector, and TLV parsing is bounded to the usable area.
+- Dedicated `ESP32_REV0_MCUBOOT` defconfig/preset and IDF sdkconfig with the
+  MCUboot layout, offsets and IFU API. Other ESP32 presets are unchanged.
+
+## Not implemented yet
+
+- ESP32 MCUboot bootloader build, image loader and flash backend.
+- Signing/packaging of the ESP-IDF nanoCLR binary into an MCUboot envelope.
+  The standard ESP-IDF output format and the resulting wrapper must be proven
+  before wiring `nf_sign_nanoclr_image()` for ESP32.
+- Flashing script and restore procedure.
+- Any hardware test on the revision-1.0 4 MB board.
+- CLR+deployment paired-update testing (runtime logic is shared, but depends
+  on a bootable MCUboot chain).
+
+## Next steps
+
+1. Install ESP-IDF 5.5.6 and build the normal `ESP32_REV0` baseline; back up
+   the board's full 4 MB flash.
+2. Build generic nanoCLR with the new MCUboot sources and sort out compile
+   errors and warnings in upstream bootutil/tinycrypt under Xtensa GCC.
+3. Spike the v2.4.0 bootloader back-port with a standard ESP-IDF-image loader;
+   first milestone is booting the existing nanoCLR through MCUboot with a
+   hand-flashed signed image.
+4. Only then implement image signing and end-to-end deployment updates, using
+   the test sequence in the project plan.

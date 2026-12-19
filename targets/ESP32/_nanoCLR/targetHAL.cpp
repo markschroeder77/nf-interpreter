@@ -17,6 +17,9 @@
 #if (HAL_USE_UART == TRUE)
 #include <sys_io_ser_native_target.h>
 #endif
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+#include <MCUboot_UpdateSession.h>
+#endif
 void Storage_Initialize();
 void Storage_Uninitialize();
 
@@ -98,6 +101,11 @@ void nanoHAL_Initialize()
 
     Events_Initialize();
 
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+    // Update sessions live in RAM only; a CLR start always starts with none.
+    Ifu_SessionResetAll();
+#endif
+
     Storage_Initialize();
 
     CPU_GPIO_Initialize();
@@ -173,6 +181,10 @@ void nanoHAL_Uninitialize(bool isPoweringDown)
     CPU_GPIO_Uninitialize();
 
     // PalEvent_Uninitialize();
+
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+    Ifu_SessionResetAll();
+#endif
 
     Events_Uninitialize();
 

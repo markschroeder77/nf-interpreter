@@ -811,6 +811,12 @@ elseif(RTOS_ESP32_CHECK)
         endif()
     endif()
 
+    if(NF_FEATURE_HAS_MCUBOOT)
+        # ESP32 compiles the MCUboot runtime port into nanoCLR, but the
+        # upstream sources and include paths are resolved by FindMCUboot.
+        find_package(MCUboot REQUIRED)
+    endif()
+
     # add common directory for ESP32
     add_subdirectory(${CMAKE_SOURCE_DIR}/targets/ESP32)
 

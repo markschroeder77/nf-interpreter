@@ -5,6 +5,15 @@
 
 cmake_minimum_required(VERSION 3.31)
 
+# ESP32 uses the ESP-IDF build as the integration point. The nanoCLR-side
+# MCUboot runtime and flash backend are compiled directly into nanoCLR (see
+# targets/ESP32/_nanoCLR/CMakeLists.txt). The standalone ESP32 bootloader is
+# built separately and is not wired into this CMake project yet.
+if(RTOS_ESP32_CHECK)
+    message(STATUS "MCUboot: ESP32 runtime sources are compiled into nanoCLR; bootloader target pending")
+    return()
+endif()
+
 # MCUboot porting layer static library (nanoCLR side).
 add_library(nf_mcuboot_port STATIC
     ${MCUboot_SOURCES}

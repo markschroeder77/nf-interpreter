@@ -11,6 +11,14 @@
 
 #include <Target_BlockStorage_Esp32FlashDriver.h>
 
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+#if defined(NF_MCUBOOT_LAYOUT_HEADER)
+#include NF_MCUBOOT_LAYOUT_HEADER
+#else
+#include "mcuboot_layout_esp32_4mb.h"
+#endif
+#endif
+
 // the block ranges mirror the partition table
 // spliting each partition on it's own block range is required to use memory mapping
 
@@ -137,6 +145,36 @@ BlockStorageDevice Device_BlockStorage;
 //
 void FixUpBlockRegionInfo()
 {
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+
+    // MCUboot always executes Image 0 from the primary slot. Never derive the
+    // nanoCLR or deployment region from the currently running partition:
+    // secondary slots are staging areas, handled by the MCUboot flash backend.
+
+    // nanoCLR (Image 0 primary)
+    const esp_partition_t *part_nanoClr =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI);
+    if (part_nanoClr && part_nanoClr->address == NF_MCUBOOT_SLOT_IMG0_PRI_OFF &&
+        part_nanoClr->size == NF_MCUBOOT_SLOT_IMG0_PRI_SIZE)
+    {
+        BlockRegions[0].Start = part_nanoClr->address;
+        BlockRegions[0].BytesPerBlock = part_nanoClr->size;
+    }
+
+    // Deployment (Image 1 primary). Expose only the usable area: the final
+    // sector is MCUboot's swap-status trailer and must never be written by
+    // the deployment block storage (Wire Protocol, debugger or managed code).
+    const esp_partition_t *part_deploy =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x84, NF_MCUBOOT_PARTITION_LABEL_IMG1_PRI);
+    if (part_deploy && part_deploy->address == NF_MCUBOOT_SLOT_IMG1_PRI_OFF &&
+        part_deploy->size == NF_MCUBOOT_SLOT_IMG1_PRI_SIZE)
+    {
+        BlockRegions[1].Start = part_deploy->address;
+        BlockRegions[1].BytesPerBlock = NF_MCUBOOT_SLOT_IMG1_PRI_USABLE_SIZE;
+    }
+
+#else
+
     // nanoCLR
     const esp_partition_t *part_nanoClr =
         esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, 0);
@@ -154,6 +192,8 @@ void FixUpBlockRegionInfo()
         BlockRegions[1].Start = part_deploy->address;
         BlockRegions[1].BytesPerBlock = part_deploy->size;
     }
+
+#endif
 
     // Config
     const esp_partition_t *part_config =

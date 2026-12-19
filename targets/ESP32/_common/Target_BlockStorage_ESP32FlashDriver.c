@@ -53,9 +53,17 @@ bool Esp32FlashDriver_InitializeDevice(void *context)
     uint32_t rangeIndex = 0;
     esp32_flash_start_ptr = NULL;
 
-    // Find the application partition and save partition entry
+    // Find the active deployment partition and save partition entry.
+    // Under MCUboot this is Image 1 primary (deploy_0); deploy_1 is staging
+    // and is accessed through the MCUboot flash backend, never block storage.
     g_pFlashDriver_partition =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NANOCLR, NULL);
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NANOCLR,
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+                                 "deploy_0"
+#else
+                                 NULL
+#endif
+        );
     if (g_pFlashDriver_partition == NULL)
     {
         ESP_LOGE(TAG, "InitializeDevice failed\n");
@@ -220,8 +228,10 @@ bool Esp32FlashDriver_IsBlockErased(void *context, ByteAddress blockAddress, uns
     else if (AddressIn_DEPLOYMENT_Region(blockAddress))
     {
         memStartAdr = (uint8_t *)(esp32_flash_start_ptr + blockAddress - DEPLOYMENT_Region_StartAddress);
-        // end address
-        memEndAdr = (uint8_t *)(esp32_flash_start_ptr + g_pFlashDriver_partition->size);
+        // End address is the end of the exposed deployment region, not the end of
+        // the physical partition. Under MCUboot the final sector is the reserved
+        // swap-status trailer and is outside block storage.
+        memEndAdr = (uint8_t *)(esp32_flash_start_ptr + DEPLOYMENT_Region_Size);
     }
     else
     {
@@ -252,12 +262,14 @@ bool Esp32FlashDriver_EraseBlock(void *context, ByteAddress address)
     // this implementation here assumes that with ESP32 erase operations are performed only in the DEPLOYMENT region
     // and for the full block so the offset it's 0 and the size corresponds to the partition size
 
-    if (g_pFlashDriver_partition == NULL)
+    if (g_pFlashDriver_partition == NULL || DEPLOYMENT_Region_Size == 0)
     {
         return false;
     }
 
-    return (esp_partition_erase_range(g_pFlashDriver_partition, 0, g_pFlashDriver_partition->size) == ESP_OK);
+    // Erase only the exposed deployment region. Erasing the whole physical
+    // partition would also erase MCUboot's trailer in the reserved last sector.
+    return (esp_partition_erase_range(g_pFlashDriver_partition, 0, DEPLOYMENT_Region_Size) == ESP_OK);
 }
 
 bool Esp32FlashDriver_GetMemoryMappedAddress(

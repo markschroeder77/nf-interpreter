@@ -10,6 +10,10 @@
 #include <LaunchCLR.h>
 #include <string.h>
 
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+#include <MCUboot_StartupPolicy.h>
+#endif
+
 extern void CLRStartupThread(void const *argument);
 
 void receiver_task(void *pvParameter)
@@ -59,6 +63,12 @@ void app_main()
     esp_log_set_vprintf(dummyLog);
 
     ESP_ERROR_CHECK(nvs_flash_init());
+
+#if defined(CONFIG_NF_FEATURE_HAS_MCUBOOT) && CONFIG_NF_FEATURE_HAS_MCUBOOT
+    // Snapshot the MCUboot trailer state of both images before the CLR starts.
+    // This has to happen after the ESP-IDF partition table is available.
+    nf_mcuboot_startup_init();
+#endif
 
     // start receiver task pinned to core 0
     // the wire protocol commands run in this task, including the configuration writes to littlefs, which

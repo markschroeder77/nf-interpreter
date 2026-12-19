@@ -5,14 +5,16 @@
 ###############################################################################################################################
 # if you change the partitions here, make sure to update the BlockRegions array in the device BlockStorage configuration file #
 ###############################################################################################################################
-# NOTE: this layout requires CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x1000 and CONFIG_PARTITION_TABLE_OFFSET=0x10000
-# MCUboot binary is at 0x1000; primary slot begins at 0x20000 to accommodate the MCUboot binary (128 KB reservation)
-nvs,       data, nvs,      0x9000,   0x6000,
-phy_init,  data, phy,      0xf000,   0x1000,
-# Primary slot — active nanoCLR image  1600k
-primary,   app,  ota_0,    0x20000,  0x190000,
+# NOTE: this layout requires CONFIG_BOOTLOADER_OFFSET_IN_FLASH=0x1000 and CONFIG_PARTITION_TABLE_OFFSET=0x20000
+# MCUboot occupies 0x1000..0x20000 (124 KB max), then the partition table (4 KB).
+# NVS and PHY live between the partition table and the primary slot. They must NOT be
+# placed at 0x9000/0xF000: those addresses are inside the MCUboot image range.
+nvs,       data, nvs,      0x21000,  0x6000,
+phy_init,  data, phy,      0x27000,  0x1000,
+# Primary slot — active nanoCLR image  1568k
+primary,   app,  ota_0,    0x30000,  0x188000,
 # Secondary slot — MCUboot upgrade candidate (same size as primary)
-secondary, app,  ota_1,    0x1B0000, 0x190000,
+secondary, app,  ota_1,    0x1B8000, 0x188000,
 # Config data for Network, Wireless, certificates, user data  24k
 config,    data, littlefs, 0x340000, 0x6000,
 # Deployment area for Managed code — Image 1 primary+secondary (IMAGE_NUMBER=2)  372k each

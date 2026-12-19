@@ -27,7 +27,7 @@ flash (same chip as primary).
 
 | Target / Flash Size | Upgrade Strategy | Secondary Slot | Rationale |
 |---|---|---|---|
-| **ESP32 — 4 MB** | **swap-using-move** | Internal flash | Default case; 4 MB provides enough headroom for MCUboot (128 KB), two equal slots, config, and deployment. No scratch area needed with move strategy. |
+| **ESP32 — 4 MB** | **swap-using-move** | Internal flash | Classic ESP32 layout reserves 124 KB for MCUboot at `0x1000..0x20000`, with the partition table at `0x20000`. Two equal 1568 KB nanoCLR slots, config and two 372 KB deployment slots fit after it. The final 4 KB sector of each slot is the move-swap trailer. No scratch partition. |
 | **ESP32 — 8 MB** | **swap-using-move** | Internal flash | Ample flash; same strategy as 4 MB with larger slot and deployment sizes. |
 | **ESP32 — 16 MB** | **swap-using-move** | Internal flash | Same as 8 MB pattern; extra space goes to deployment area. |
 | **ESP32 — 32 MB** | **swap-using-move** | Internal flash | Available on ESP32-S3 and ESP32-P4 only; large deployment region. |

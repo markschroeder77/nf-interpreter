@@ -69,21 +69,32 @@ list(APPEND MCUboot_INCLUDE_DIRS
     ${mcuboot_SOURCE_DIR}/boot/bootutil/include
     ${mcuboot_SOURCE_DIR}/ext/mbedtls-asn1/include
     ${CMAKE_SOURCE_DIR}/MCUboot/include
-    ${CMAKE_SOURCE_DIR}/targets/ChibiOS/_common/mcuboot
 )
 
 if(RTOS_CHIBIOS_CHECK)
     list(APPEND MCUboot_INCLUDE_DIRS
+        ${CMAKE_SOURCE_DIR}/targets/ChibiOS/_common/mcuboot
         ${CMAKE_SOURCE_DIR}/targets/ChibiOS/_mcuboot
+    )
+elseif(RTOS_ESP32_CHECK)
+    list(APPEND MCUboot_INCLUDE_DIRS
+        ${CMAKE_SOURCE_DIR}/MCUboot/port/esp32
     )
 endif()
 
-# Convention: each MCUboot-enabled board provides
-#   <board>/MCUboot/mcuboot_flash_map_boot.c
-# implementing the flash_area_* porting layer (flash_map_backend/flash_map_backend.h).
-# The same file is compiled into the standalone bootloader and into the nanoCLR-side
-# nf_mcuboot_port library; bootloader-only code is gated behind NF_MCUBOOT_BOOTLOADER
-set(MCUboot_SOURCES ${TARGET_BASE_LOCATION}/MCUboot/mcuboot_flash_map_boot.c)
+if(RTOS_ESP32_CHECK)
+    # ESP32 compiles the runtime port directly into nanoCLR (see
+    # targets/ESP32/_nanoCLR/CMakeLists.txt). The flashed partition table is
+    # validated against the generated layout at flash_area_open().
+    set(MCUboot_SOURCES ${CMAKE_SOURCE_DIR}/MCUboot/port/esp32/flash_map_esp32.c)
+else()
+    # Convention: each MCUboot-enabled board provides
+    #   <board>/MCUboot/mcuboot_flash_map_boot.c
+    # implementing the flash_area_* porting layer (flash_map_backend/flash_map_backend.h).
+    # The same file is compiled into the standalone bootloader and into the nanoCLR-side
+    # nf_mcuboot_port library; bootloader-only code is gated behind NF_MCUBOOT_BOOTLOADER
+    set(MCUboot_SOURCES ${TARGET_BASE_LOCATION}/MCUboot/mcuboot_flash_map_boot.c)
+endif()
 
 include(FindPackageHandleStandardArgs)
 
