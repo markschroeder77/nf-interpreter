@@ -5,9 +5,12 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+#ifndef ESP_ERR_T_DEFINED
+#define ESP_ERR_T_DEFINED
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#endif
 
 typedef enum
 {

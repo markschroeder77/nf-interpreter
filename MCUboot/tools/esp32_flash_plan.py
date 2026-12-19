@@ -76,12 +76,12 @@ def build_command(
         str(bootloader),
         f"0x{parsed.partition_table_offset:x}",
         str(partition_table),
-        f"0x{parsed.part('clr_0').offset:x}",
+        f"0x{parsed.slot('clr_0').off:x}",
         str(clr),
     ]
 
     if deployment is not None:
-        parts.extend([f"0x{parsed.part('deploy_0').offset:x}", str(deployment)])
+        parts.extend([f"0x{parsed.slot('deploy_0').off:x}", str(deployment)])
 
     return " ".join(parts)
 
@@ -124,7 +124,7 @@ def main() -> int:
         errors.extend(
             check_artifact(
                 args.clr,
-                parsed.part("clr_0").size - layout.SECTOR_SIZE,
+                parsed.slot("clr_0").usable_size,
                 MCUBOOT_HEADER_MAGIC,
                 "nanoCLR image",
             )
@@ -134,7 +134,7 @@ def main() -> int:
             errors.extend(
                 check_artifact(
                     args.deployment,
-                    parsed.part("deploy_0").size - layout.SECTOR_SIZE,
+                    parsed.slot("deploy_0").usable_size,
                     MCUBOOT_HEADER_MAGIC,
                     "deployment image",
                 )

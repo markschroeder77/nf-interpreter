@@ -17,11 +17,16 @@ paired nanoCLR + deployment updates) without changing the managed library.
 - The payload of Image 0 is a normal ESP-IDF application image. The ESP32
   bootloader must validate the outer MCUboot envelope and then start the inner
   ESP-IDF app. It must not require a second, Espressif-specific load header.
-- Swap strategy is **using move**, with the last 4 KiB sector of each slot
-  reserved as the MCUboot trailer.
+- Swap strategy is **using move**. The MCUboot trailer is sector-aligned;
+  with `MCUBOOT_MAX_IMG_SECTORS=386` it occupies two 4 KiB sectors, and
+  move-swap's `app_max_size()` also reserves one 4 KiB padding sector.
 - The nanoCLR side and the bootloader use separate flash backends:
-  `esp_partition` in nanoCLR, low-level bootloader flash APIs before ESP-IDF
-  starts. Slot addresses come from one generated layout header.
+  nanoCLR uses raw `esp_flash` I/O after validating the flashed ESP-IDF
+  partition entries, while the bootloader uses low-level flash APIs before
+  ESP-IDF starts. Slot addresses come from one generated layout header.
+  Raw flash I/O is needed because an MCUboot slot includes sectors outside its
+  ESP-IDF partition (the Image 0 primary header sector before `clr_0` and the
+  trailer sectors past `clr_1`).
 
 ### Flash layout (4 MB)
 
@@ -74,7 +79,7 @@ Checked against upstream MCUboot `v2.5.0` and `v2.4.0`:
   on this board during bring-up.
 - Upstream's 4 MB example layout does not match nanoFramework's slots.
 
-Recommended bootloader path (not implemented yet):
+Recommended bootloader path (implemented below):
 
 1. Base the bootloader scaffolding on MCUboot `v2.4.0` `boot/espressif`,
    back-ported to IDF 5.5.6 and revision 1.0.
@@ -137,29 +142,40 @@ Bring-up fixes that made this work:
 - A 64 KiB aligned app currently also needs DAC disabled in the MCUboot
   defconfig to stay under the usable image size.
 
-**Still to reconcile:** `mcuboot_layout_esp32_4mb.h`, the flash planner and
-the runtime flash/session layout still describe the old one-sector trailer
-and primary base `0x30000`. The boot path works, but runtime `GetImageList`
-for the CLR primary header and IFU session limits must be updated to the
-two-sector trailer and the `0x2F000` MCUboot primary base before testing
-deployment updates. Image 1 usable size is `0x5A000` (0x5D000 physical minus
-2-sector trailer and 1-sector padding).
+**Reconciled layout metadata:** `mcuboot_layout_esp32_4mb.h` now specifies
+both the MCUboot slot base/size and the ESP-IDF partition offset/size:
+
+- Image 0 primary MCUboot slot base `0x2F000`, size `0x181000`; partition
+  `clr_0` at `0x30000`, size `0x180000`; header sector `0x1000`.
+- Image 0 secondary MCUboot slot base `0x1B0000`, size `0x181000`; partition
+  `clr_1` at `0x1B0000`, size `0x180000`.
+- Image 1 primary/secondary MCUboot slots match `deploy_0`/`deploy_1`
+  (`0x346000`/`0x3A3000`, size `0x5D000`).
+- Trailer reservation is two 4 KiB sectors (`0x2000`) plus one 4 KiB padding
+  sector (`0x1000`), giving usable signer sizes **`0x17E000`** (1528 KiB) for
+  Image 0 and **`0x5A000`** (360 KiB) for Image 1.
+
+The runtime flash map uses the MCUboot slot geometry and validates the flashed
+ESP-IDF partition entries separately; the flash planner flashes the signed CLR
+at `0x2F000` and enforces the usable limits above.
 
 ## Implemented on the `feature/esp32-ifu` branch
 
 - Validated 4 MB MCUboot partition CSV with non-overlapping bootloader,
   partition table, NVS/PHY and slots.
-- Layout generator and unit tests; generated C header with physical and usable
-  slot sizes.
+- Layout generator and unit tests; generated C header with MCUboot slot base
+  addresses and sizes, ESP-IDF partition offsets/sizes, and usable slot sizes.
+  MCUboot slot base configuration is documented in the CSV and checked against
+  `MCUboot/port/esp32/bootloader.conf` by a unit test.
 - Host-side test harness for the runtime flash backend with ESP-IDF stubs
   (`MCUboot/tools/host_tests/esp32_flash_map`); passes with MSVC C11 `/W4 /WX`.
 - Bench flash planner (`MCUboot/tools/esp32_flash_plan.py`) that checks artifact
   sizes/MCUboot magic and prints an esptool command that leaves NVS, PHY and
   config untouched.
 - Production nanoCLR flash backend (`MCUboot/port/esp32/flash_map_esp32.c`)
-  on `esp_partition`, validating the flashed partition table against the
-  generated layout, exercising read/write/erase bounds, sector enumeration
-  and encrypted-write alignment.
+  that validates the flashed partition table entries against the generated
+  layout and performs slot read/write/erase through raw `esp_flash`, exercising
+  bounds checks, sector enumeration and encrypted-write alignment.
 - Runtime integration into the ESP32 build via `FindMCUboot` and
   `targets/ESP32/_nanoCLR/CMakeLists.txt` (disabled for normal builds).
 - FreeRTOS implementation of session locking and the deployment confirmation
@@ -168,9 +184,10 @@ deployment updates. Image 1 usable size is `0x5A000` (0x5D000 physical minus
   init/uninit.
 - ESP32 block storage uses `clr_0` / `deploy_0` and exposes only the usable
   deployment area, so Wire Protocol and debugger writes cannot erase the
-  MCUboot trailer.
-- Fixed move-swap usable-size accounting: `Ifu_UsableSize()` now excludes the
-  final trailer sector, and TLV parsing is bounded to the usable area.
+  MCUboot trailer or padding sector.
+- Fixed move-swap usable-size accounting: `Ifu_UsableSize()` now subtracts the
+  two-sector trailer and one padding sector from the generated layout, and TLV
+  parsing is bounded to the usable area.
 - Dedicated `ESP32_REV0_MCUBOOT` defconfig/preset and IDF sdkconfig with the
   MCUboot layout, offsets and IFU API. Other ESP32 presets are unchanged.
 - Automatic signing of the ESP-IDF application image into
@@ -182,36 +199,29 @@ deployment updates. Image 1 usable size is `0x5A000` (0x5D000 physical minus
 ## Build verification on the host
 
 With ESP-IDF 5.5.6 and the ESP32 toolchain installed locally, the
-`ESP32_REV0_MCUBOOT` preset configures and builds. The built debug nanoCLR is
-1560288 bytes and the signed image is 1560950 bytes (`0x17d176`), leaving
-`0x1e8a` bytes below the usable Image 0 slot of `0x17f000`. That is tight:
-the full default API set leaves roughly 1% physical partition headroom. A
-production target should disable unused APIs or keep a representative app
-size check in CI.
+`ESP32_REV0_MCUBOOT` preset configures and builds. The current debug nanoCLR
+signed image is 1561878 bytes (`0x17d516`), leaving `0xaea` bytes below the
+usable Image 0 slot of `0x17E000` (1528 KiB). That is tight: the full default
+API set leaves less than 1% physical slot headroom. A production target should
+disable unused APIs or keep a representative app size check in CI.
 
 Generated signed image verification: bytes at offset 0 are `3D B8 F3 96`
-(MCUboot magic) and bytes at offset `0x200` are `E9 ...` (the unchanged
+(MCUboot magic) and bytes at offset `0x1000` are `E9 ...` (the unchanged
 ESP-IDF application header).
 
 ## Not implemented yet
 
-- Reconcile the runtime layout, flash planner, signing docs and generated
-  header with the `0x2F000` primary slot and two-sector trailer described
-  above. Do not run deployment-update tests until this is done.
 - Flashing script and documented restore procedure as a supported tool.
-- CLR+deployment paired-update testing (the boot chain now works; runtime
-  session/image layout must be reconciled first).
+- Deployment IFU hardware tests: `GetImageList`/`GetStatus`, staged deployment
+  update, reboot/confirm, rollback on failure.
+- CLR + deployment paired-update testing (`RequestUpdate`).
 - Production-size/signing cleanup and reducing the ~9 s verification time.
+- Serial recovery (SMP/mcumgr) as a later extra.
 
 ## Next steps
 
-1. Back up the board's full 4 MB flash and flash the new partition table plus
-   a temporary baseline only when a bootloader exists. Do not flash the stock
-   IDF bootloader from this build: it cannot boot an MCUboot-wrapped nanoCLR.
-2. Reconcile the runtime layout with the proven bootloader layout (`0x2F000`
-   primary base, two-sector trailers, Image 1 `0x5A000` usable); update the
-   layout generator, runtime flash map/session size and flash planner.
-3. Then test deployment-only IFU end to end (the signed CLR already boots
-   through MCUboot on the revision-1.0 board).
-4. Pair the bootloader build into the repository/CI and run the failure-mode
+1. Test deployment-only IFU end to end: status/image list, start/resume/write/
+   complete, reboot into testing, confirm, and failure/rollback paths.
+2. Test paired CLR + deployment updates and confirmation timeout.
+3. Pair the bootloader build into the repository/CI and run the failure-mode
    test sequence.

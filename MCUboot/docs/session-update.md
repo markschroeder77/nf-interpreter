@@ -78,8 +78,11 @@ Rules enforced by the registry:
 
 For swap-using-offset, `Ifu_UsableSize(fa) = fa_size - 2 * Ifu_ImageOffset(fa)`: one
 sector is skipped at the start and the primary reserves one for the swap trailer. For
-swap-using-move, the image starts at 0 and the final sector of the slot is reserved as
-the MCUboot trailer, so `Ifu_UsableSize(fa) = fa_size - size of the last sector`.
+swap-using-move, the image starts at 0. The ESP32 layout header supplies the reserved
+trailer and move-swap padding sizes (two 4 KiB trailer sectors plus one 4 KiB padding
+sector), so `Ifu_UsableSize(fa) = fa_size - trailer - padding` (0x17E000 for Image 0,
+0x5A000 for Image 1). Ports without a generated layout fall back to the last-sector
+formula.
 `Ifu_ReadSlotInfo()` reads secondary-slot headers at `Ifu_ImageOffset(fa)`; the
 bootloader media importer writes there; the session registry writes there. Primary slots
 always hold the image at offset 0. The trailer sector is never part of the usable image

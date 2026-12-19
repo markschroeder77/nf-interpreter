@@ -151,23 +151,25 @@ void FixUpBlockRegionInfo()
     // nanoCLR or deployment region from the currently running partition:
     // secondary slots are staging areas, handled by the MCUboot flash backend.
 
-    // nanoCLR (Image 0 primary)
+    // nanoCLR (Image 0 primary): block storage exposes the ESP-IDF app
+    // partition, clr_0. The MCUboot header lives in the sector before it.
     const esp_partition_t *part_nanoClr =
         esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI);
-    if (part_nanoClr && part_nanoClr->address == NF_MCUBOOT_SLOT_IMG0_PRI_OFF &&
-        part_nanoClr->size == NF_MCUBOOT_SLOT_IMG0_PRI_SIZE)
+    if (part_nanoClr && part_nanoClr->address == NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_OFF &&
+        part_nanoClr->size == NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_SIZE)
     {
         BlockRegions[0].Start = part_nanoClr->address;
         BlockRegions[0].BytesPerBlock = part_nanoClr->size;
     }
 
     // Deployment (Image 1 primary). Expose only the usable area: the final
-    // sector is MCUboot's swap-status trailer and must never be written by
-    // the deployment block storage (Wire Protocol, debugger or managed code).
+    // two sectors are MCUboot's swap-status trailer and one sector of move-swap
+    // padding, and must never be written by the deployment block storage
+    // (Wire Protocol, debugger or managed code).
     const esp_partition_t *part_deploy =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x84, NF_MCUBOOT_PARTITION_LABEL_IMG1_PRI);
-    if (part_deploy && part_deploy->address == NF_MCUBOOT_SLOT_IMG1_PRI_OFF &&
-        part_deploy->size == NF_MCUBOOT_SLOT_IMG1_PRI_SIZE)
+    if (part_deploy && part_deploy->address == NF_MCUBOOT_SLOT_IMG1_PRI_PARTITION_OFF &&
+        part_deploy->size == NF_MCUBOOT_SLOT_IMG1_PRI_PARTITION_SIZE)
     {
         BlockRegions[1].Start = part_deploy->address;
         BlockRegions[1].BytesPerBlock = NF_MCUBOOT_SLOT_IMG1_PRI_USABLE_SIZE;

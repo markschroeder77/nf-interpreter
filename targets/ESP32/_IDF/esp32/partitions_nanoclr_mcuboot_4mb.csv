@@ -9,6 +9,18 @@
 # MCUboot occupies 0x1000..0x20000 (124 KB max), then the partition table (4 KB).
 # NVS and PHY live between the partition table and the primary slot. They must NOT be
 # placed at 0x9000/0xF000: those addresses are inside the MCUboot image range.
+#
+# MCUboot slot geometry. These values are parsed by MCUboot/tools/esp32_layout.py
+# and MUST match MCUboot/port/esp32/bootloader.conf. The clr_0 partition starts at
+# 0x30000 (64 KB aligned) so the Image 0 primary MCUboot header sits in the
+# preceding 4 KB sector at 0x2F000. Both Image 0 MCUboot slots are 0x181000 bytes:
+# the 0x180000 partition plus one MCUboot header sector.
+# CONFIG_ESP_IMAGE0_PRIMARY_START_ADDRESS=0x2F000
+# CONFIG_ESP_APPLICATION_SIZE=0x181000
+# CONFIG_ESP_IMAGE0_SECONDARY_START_ADDRESS=0x1B0000
+# CONFIG_ESP_IMAGE1_PRIMARY_START_ADDRESS=0x346000
+# CONFIG_ESP_IMAGE1_SECONDARY_START_ADDRESS=0x3A3000
+# CONFIG_ESP_IMAGE1_SIZE=0x5D000
 nvs,       data, nvs,      0x21000,  0x6000,
 phy_init,  data, phy,      0x27000,  0x1000,
 # Primary slot — active nanoCLR image  1536k. App partitions must be 64 KB aligned.

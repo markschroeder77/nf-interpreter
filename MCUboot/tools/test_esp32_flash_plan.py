@@ -29,14 +29,14 @@ class FlashPlanTests(unittest.TestCase):
 
     def test_rejects_oversized_slot(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = self.write_file(Path(directory), "big.bin", plan.MCUBOOT_HEADER_MAGIC + b"\0" * 0x5C000)
-            errors = plan.check_artifact(path, 0x5C000, plan.MCUBOOT_HEADER_MAGIC, "deployment image")
+            path = self.write_file(Path(directory), "big.bin", plan.MCUBOOT_HEADER_MAGIC + b"\0" * 0x5A000)
+            errors = plan.check_artifact(path, 0x5A000, plan.MCUBOOT_HEADER_MAGIC, "deployment image")
             self.assertTrue(any("exceeds" in error for error in errors), errors)
 
     def test_rejects_raw_image_without_mcuboot_magic(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write_file(Path(directory), "raw.bin", b"\xe9" + b"\0" * 31)
-            errors = plan.check_artifact(path, 0x5C000, plan.MCUBOOT_HEADER_MAGIC, "deployment image")
+            errors = plan.check_artifact(path, 0x5A000, plan.MCUBOOT_HEADER_MAGIC, "deployment image")
             self.assertTrue(any("magic" in error for error in errors), errors)
 
     def test_command_preserves_nvs_phy_and_config(self):
@@ -54,11 +54,21 @@ class FlashPlanTests(unittest.TestCase):
         )
         self.assertIn("0x1000 boot.bin", command)
         self.assertIn("0x20000 part.bin", command)
-        self.assertIn("0x30000 clr.bin", command)
+        # Signed nanoCLR starts at the MCUboot primary slot base, one header
+        # sector before the clr_0 app partition.
+        self.assertIn("0x2f000 clr.bin", command)
+        self.assertNotIn("0x30000 clr.bin", command)
         self.assertIn("0x346000 deploy.bin", command)
         self.assertNotIn("0x21000", command)
         self.assertNotIn("0x27000", command)
         self.assertNotIn("0x340000", command)
+
+    def test_usable_limits_match_generated_layout(self):
+        import esp32_layout
+
+        parsed = esp32_layout.parse_csv(CSV_4MB)
+        self.assertEqual(parsed.slot("clr_0").usable_size, 0x17E000)
+        self.assertEqual(parsed.slot("deploy_0").usable_size, 0x5A000)
 
 
 if __name__ == "__main__":

@@ -24,9 +24,9 @@
 #define MCUBOOT_ESP32_FLASH_SECTOR_SIZE (4 * 1024U)
 
 // Image header size is MCUBOOT_HEADER_SIZE from mcuboot_config.h (Kconfig
-// CONFIG_NF_MCUBOOT_HEADER_SIZE, default 0x200), and must match mcusign's
-// --header-size. Do not define a second header-size constant here: the 0x20
-// value belongs to the Espressif loader's own esp_image_load_header_t, not to
-// nanoFramework's standard MCUboot image envelope.
+// CONFIG_NF_MCUBOOT_HEADER_SIZE; default 0x200, ESP32 uses 0x1000), and must
+// match mcusign's --header-size. Do not define a second header-size constant
+// here: the 0x20 value belongs to the Espressif loader's own
+// esp_image_load_header_t, not to nanoFramework's standard MCUboot envelope.
 
 #endif // MCUBOOT_ESP32_CONFIG_H

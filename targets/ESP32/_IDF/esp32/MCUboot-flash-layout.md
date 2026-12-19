@@ -6,12 +6,14 @@ MCUboot replaces the ESP-IDF second-stage bootloader. The partition table select
 > (`MCUboot/tools/esp32_layout.py`) and has a generated C header. The other sizes
 > below still reflect the original draft and must be validated before use.
 >
-> **Boot-tested update:** MCUboot boots nanoCLR with Image 0 primary base
-> `0x2F000` / size `0x181000` and secondary base `0x1B0000` / size `0x181000`,
-> header size `0x1000` and two 4 KiB trailer sectors. The partition table still
-> starts `clr_0` at `0x30000` (64 KiB aligned) and `clr_1` at `0x1B0000`.
-> See `MCUboot/docs/esp32-ifu-port.md`; the table below and the generated
-> runtime header still need reconciliation to that boot-tested layout.
+> **Boot-tested and reconciled:** MCUboot boots nanoCLR with Image 0 primary
+> MCUboot slot base `0x2F000` / size `0x181000` (header sector at `0x2F000`,
+> app partition `clr_0` starts at `0x30000`) and secondary slot base `0x1B0000`
+> / size `0x181000`. Header size is `0x1000`; move-swap reserves a two-sector
+> (8 KiB) trailer plus one 4 KiB padding sector, giving usable sizes `0x17E000`
+> for Image 0 and `0x5A000` for Image 1. The generated header, runtime flash
+> map, session limits and flash planner use these values. See
+> `MCUboot/docs/esp32-ifu-port.md`.
 
 ## 4 MB layout (validated)
 
@@ -31,6 +33,24 @@ Generated constants: `MCUboot/port/esp32/mcuboot_layout_esp32_4mb.h`.
 | config | data | littlefs | 0x340000 | 24 KiB | network, certificates, user configuration |
 | deploy_0 | data | 0x84 | 0x346000 | 372 KiB | Image 1 primary — running deployment |
 | deploy_1 | data | 0x84 | 0x3A3000 | 372 KiB | Image 1 secondary — deployment staging |
+
+### MCUboot slot geometry
+
+The ESP-IDF partition entries do not equal the MCUboot slots for Image 0. The
+CSV documents these values as `CONFIG_ESP_*` comments; the layout generator
+parses them and a unit test checks them against
+`MCUboot/port/esp32/bootloader.conf`.
+
+| MCUboot slot | Base | Physical size | ESP-IDF partition | Header |
+|--------------|------|---------------|-------------------|--------|
+| Image 0 primary | 0x02F000 | 0x181000 (1540 KiB) | clr_0 @ 0x030000, 0x180000 | header sector at 0x02F000, app payload starts at 0x030000 |
+| Image 0 secondary | 0x1B0000 | 0x181000 (1540 KiB) | clr_1 @ 0x1B0000, 0x180000 | header at start; slot extends one sector past the partition |
+| Image 1 primary | 0x346000 | 0x05D000 (372 KiB) | deploy_0 @ 0x346000, 0x05D000 | inside partition |
+| Image 1 secondary | 0x3A3000 | 0x05D000 (372 KiB) | deploy_1 @ 0x3A3000, 0x05D000 | inside partition |
+
+The ESP-IDF app image must start on a 64 KiB boundary. Keeping `clr_0` at
+`0x30000` therefore puts the 4 KiB MCUboot header for Image 0 primary in the
+preceding sector at `0x2F000`.
 
 The partition labels are **`clr_0`, `clr_1`, `deploy_0`, `deploy_1`**. The runtime
 flash backend and the partition CSV must use the same names. `clr_0`/`clr_1` are used
@@ -69,22 +89,25 @@ must not be flashed across the partition table, NVS or PHY.
 
 ### Slot capacities and trailer reservation
 
-MCUboot swap-using-move stores its swap status in the last 4 KiB sector of every slot.
-That sector is reserved and must not be written as image data.
+MCUboot swap-using-move keeps its swap status in a sector-aligned trailer at the
+end of every slot. With `MCUBOOT_MAX_IMG_SECTORS=386` and 4-byte write alignment,
+`boot_trailer_sz()` is 4680 bytes, which occupies **two 4 KiB sectors (8 KiB)**.
+`app_max_size()` also reserves **one 4 KiB padding sector**. None of those twelve
+KiB may be written as image data.
 
-| Image | Slot | Physical | Usable (`--slot-size`) | Reserved trailer |
-|-------|------|----------|------------------------|------------------|
-| 0 — nanoCLR | clr_0 | 1536 KiB | 1532 KiB | last 4 KiB |
-| 0 — nanoCLR | clr_1 | 1536 KiB | 1532 KiB | last 4 KiB |
-| 1 — deployment | deploy_0 | 372 KiB | 368 KiB | last 4 KiB |
-| 1 — deployment | deploy_1 | 372 KiB | 368 KiB | last 4 KiB |
+| Image | Slot | MCUboot physical slot | Usable (`--slot-size`) | Trailer + padding |
+|-------|------|-----------------------|------------------------|-------------------|
+| 0 — nanoCLR | clr_0 | 1540 KiB (`0x181000`) | 1528 KiB (`0x17E000`) | 8 KiB + 4 KiB |
+| 0 — nanoCLR | clr_1 | 1540 KiB (`0x181000`) | 1528 KiB (`0x17E000`) | 8 KiB + 4 KiB |
+| 1 — deployment | deploy_0 | 372 KiB (`0x05D000`) | 360 KiB (`0x05A000`) | 8 KiB + 4 KiB |
+| 1 — deployment | deploy_1 | 372 KiB (`0x05D000`) | 360 KiB (`0x05A000`) | 8 KiB + 4 KiB |
 
 The MCUboot header, padding and TLV/signature area are part of the usable size, so the
-payload limit is smaller still. Sign deployment images with
-`--slot-size 376832` (368 KiB); signing with the physical 372 KiB silently accepts images
-that cannot be installed. The generated header exposes these values as
-`NF_MCUBOOT_SLOT_*_USABLE_SIZE` and the deployment block-storage region stops before the
-trailer.
+payload limit is smaller still. Sign nanoCLR with `--slot-size 0x17E000` and deployments
+with `--slot-size 0x5A000` (368640 bytes). Signing with the physical slot size silently
+accepts images that cannot be installed. The generated header exposes these values as
+`NF_MCUBOOT_SLOT_*_USABLE_SIZE`, and the deployment block-storage region stops before
+the padding and trailer.
 
 ## Image handling
 

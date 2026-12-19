@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_flash.h"
 #include "esp_flash_encrypt.h"
 #include "esp_partition.h"
 #include "flash_map_backend/flash_map_backend.h"
@@ -61,6 +62,46 @@ esp_err_t esp_partition_write(const esp_partition_t *partition, size_t dst_offse
     return ESP_OK;
 }
 
+esp_err_t esp_flash_read(esp_flash_t *chip, void *buffer, uint32_t address, uint32_t length)
+{
+    if (chip != NULL || buffer == NULL || address > FLASH_BYTES || length > FLASH_BYTES - address)
+    {
+        return ESP_FAIL;
+    }
+    memcpy(buffer, g_flash + address, length);
+    return ESP_OK;
+}
+
+esp_err_t esp_flash_write(esp_flash_t *chip, const void *buffer, uint32_t address, uint32_t length)
+{
+    if (chip != NULL || buffer == NULL || address > FLASH_BYTES || length > FLASH_BYTES - address)
+    {
+        return ESP_FAIL;
+    }
+    memcpy(g_flash + address, buffer, length);
+    return ESP_OK;
+}
+
+esp_err_t esp_flash_write_encrypted(esp_flash_t *chip, uint32_t address, const void *buffer, uint32_t length)
+{
+    if ((address % 16) != 0 || (length % 16) != 0)
+    {
+        return ESP_FAIL;
+    }
+    return esp_flash_write(chip, buffer, address, length);
+}
+
+esp_err_t esp_flash_erase_region(esp_flash_t *chip, uint32_t start, uint32_t len)
+{
+    if (chip != NULL || start > FLASH_BYTES || len > FLASH_BYTES - start || (start % 4096) != 0 || (len % 4096) != 0)
+    {
+        return ESP_FAIL;
+    }
+    memset(g_flash + start, 0xFF, len);
+    g_erase_bytes += (unsigned)len;
+    return ESP_OK;
+}
+
 esp_err_t esp_partition_erase_range(const esp_partition_t *partition, size_t offset, size_t size)
 {
     if (partition == NULL || offset > partition->size || size > partition->size - offset ||
@@ -88,7 +129,7 @@ int main(void)
     g_partitions[0].address -= 4096;
 
     assert(flash_area_open(FLASH_AREA_IMAGE_0_PRIMARY, &area) == 0);
-    assert(area->fa_off == 0x30000 && area->fa_size == 0x180000);
+    assert(area->fa_off == 0x2F000 && area->fa_size == 0x181000);
     assert(flash_area_align(area) == 4);
     assert(flash_area_erased_val(area) == 0xFF);
 
@@ -127,7 +168,7 @@ int main(void)
     assert(all[count - 1].fs_off + all[count - 1].fs_size == 0x5D000);
 
     assert(flash_area_get_sector(area, area->fa_size - 1, &sectors[0]) == 0);
-    assert(sectors[0].fs_off == 0x17F000 && sectors[0].fs_size == 4096);
+    assert(sectors[0].fs_off == 0x180000 && sectors[0].fs_size == 4096);
     assert(flash_area_get_sector(area, area->fa_size, &sectors[0]) == -EINVAL);
 
     assert(flash_area_open(FLASH_AREA_IMAGE_0_PRIMARY, &area) == 0);

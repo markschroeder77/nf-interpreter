@@ -11,6 +11,14 @@
 #include <tinycrypt/sha256.h>
 #include <MCUboot_ImageSlotInfo.h>
 
+#if defined(CONFIG_RTOS_ESP32) && CONFIG_RTOS_ESP32
+#if defined(NF_MCUBOOT_LAYOUT_HEADER)
+#include NF_MCUBOOT_LAYOUT_HEADER
+#else
+#include "mcuboot_layout_esp32_4mb.h"
+#endif
+#endif
+
 // read granularity of the streaming hash
 #define IFU_HASH_CHUNK 256U
 
@@ -74,9 +82,17 @@ uint32_t Ifu_ImageOffset(const struct flash_area *fa)
 uint32_t Ifu_UsableSize(const struct flash_area *fa)
 {
 #if defined(MCUBOOT_SWAP_USING_MOVE)
-    // Move-swap keeps its status trailer in the final sector of each slot. That
-    // sector is not part of the image area: the signer must use the reduced slot
-    // size and payload writes must stop before it.
+#if defined(NF_MCUBOOT_SLOT_TRAILER_SIZE) && defined(NF_MCUBOOT_SLOT_PADDING_SIZE)
+    // MCUboot move-swap reserves the sector-aligned swap trailer at the end
+    // of every slot and app_max_size() additionally reserves one padding
+    // sector for the primary slot. Both slots must stay large enough for the
+    // image after a swap, so the signer and session limit use the smaller value.
+    uint32_t reserved = NF_MCUBOOT_SLOT_TRAILER_SIZE + NF_MCUBOOT_SLOT_PADDING_SIZE;
+
+    return (fa->fa_size > reserved) ? (fa->fa_size - reserved) : 0U;
+#else
+    // Fallback for ports without a generated layout header: reserve one final
+    // sector for the move-swap trailer.
     struct flash_sector lastSector;
 
     if (fa->fa_size == 0U || flash_area_get_sector(fa, fa->fa_size - 1U, &lastSector) != 0)
@@ -85,6 +101,7 @@ uint32_t Ifu_UsableSize(const struct flash_area *fa)
     }
 
     return (fa->fa_size > lastSector.fs_size) ? (fa->fa_size - lastSector.fs_size) : 0U;
+#endif
 #else
     // Swap-using-offset skips one sector at the start of the secondary and
     // reserves one sector for the primary trailer.

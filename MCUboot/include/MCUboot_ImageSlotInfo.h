@@ -60,7 +60,9 @@ extern "C"
 
     // Largest image a secondary slot accepts. Under swap-using-offset one sector is skipped at the
     // start (Ifu_ImageOffset) and the primary reserves one sector for the swap trailer, so two
-    // sectors come off the top. MCUboot performs the definitive check at swap time.
+    // sectors come off the top. Under swap-using-move the generated layout reserves the
+    // sector-aligned MCUboot trailer plus one padding sector (ESP32: 0x2000 + 0x1000).
+    // MCUboot performs the definitive check at swap time.
     uint32_t Ifu_UsableSize(const struct flash_area *fa);
 
     // SHA-256 over [offset, offset + length) of a flash area, streamed in small reads.

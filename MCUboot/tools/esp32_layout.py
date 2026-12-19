@@ -9,6 +9,13 @@
 The partition CSV is the source of truth.  Keeping the C constants derived from
 it avoids the label and address drift that otherwise appears between the
 partition table, sysflash, flash_map and linker/signing scripts.
+
+The CSV documents the MCUboot slot geometry as CONFIG_ESP_* comments because
+the ESP-IDF partition entries only describe the application/data partitions.
+On ESP32, an ESP-IDF app image has to start on a 64 KiB boundary, so the MCUboot
+header for Image 0 primary lives in the sector before the clr_0 partition.  The
+generated slot *_OFF/*_SIZE macros describe the MCUboot slots; the
+*_PARTITION_OFF/*_PARTITION_SIZE macros describe the ESP-IDF partitions.
 """
 
 from __future__ import annotations
@@ -22,12 +29,71 @@ from pathlib import Path
 SECTOR_SIZE = 0x1000
 PARTITION_TABLE_SIZE = 0x1000
 
+# MCUboot v2.4.0 Espressif port: MCUBOOT_MAX_IMG_SECTORS=386, BOOT_MAX_ALIGN=8
+# and 4-byte flash write alignment (flash encryption disabled).
+# boot_trailer_sz(4) = 386 * 3 * 4 + 48 = 4680 bytes, which rounds up to two
+# 4 KiB sectors.  Swap-using-move's app_max_size() also reserves one sector of
+# padding in the primary slot.
+MCUBOOT_MAX_IMG_SECTORS = 386
+MCUBOOT_SWAP_MOVE_STATE_COUNT = 3
+MCUBOOT_WRITE_ALIGN = 4
+MCUBOOT_BOOT_MAX_ALIGN = 8
+MCUBOOT_BOOT_MAGIC_SIZE = 16
+MCUBOOT_TRAILER_RAW_SIZE = (
+    MCUBOOT_MAX_IMG_SECTORS * MCUBOOT_SWAP_MOVE_STATE_COUNT * MCUBOOT_WRITE_ALIGN
+    + MCUBOOT_BOOT_MAX_ALIGN * 4
+    + ((MCUBOOT_BOOT_MAGIC_SIZE + MCUBOOT_BOOT_MAX_ALIGN - 1) // MCUBOOT_BOOT_MAX_ALIGN)
+    * MCUBOOT_BOOT_MAX_ALIGN
+)
+MCUBOOT_SLOT_TRAILER_SIZE = (
+    (MCUBOOT_TRAILER_RAW_SIZE + SECTOR_SIZE - 1) // SECTOR_SIZE
+) * SECTOR_SIZE
+MCUBOOT_SLOT_PADDING_SIZE = SECTOR_SIZE
+
 REQUIRED_PARTITIONS = {
     "clr_0": ("app", "ota_0"),
     "clr_1": ("app", "ota_1"),
     "deploy_0": ("data", "0x84"),
     "deploy_1": ("data", "0x84"),
 }
+
+# slot key, partition label, image index, primary, start-address config key,
+# slot-size config key.  The config keys are the same ones used by
+# MCUboot/port/esp32/bootloader.conf, so the CSV and bootloader cannot drift.
+SLOT_CONFIG = (
+    (
+        "IMG0_PRI",
+        "clr_0",
+        0,
+        True,
+        "CONFIG_ESP_IMAGE0_PRIMARY_START_ADDRESS",
+        "CONFIG_ESP_APPLICATION_SIZE",
+    ),
+    (
+        "IMG0_SEC",
+        "clr_1",
+        0,
+        False,
+        "CONFIG_ESP_IMAGE0_SECONDARY_START_ADDRESS",
+        "CONFIG_ESP_APPLICATION_SIZE",
+    ),
+    (
+        "IMG1_PRI",
+        "deploy_0",
+        1,
+        True,
+        "CONFIG_ESP_IMAGE1_PRIMARY_START_ADDRESS",
+        "CONFIG_ESP_IMAGE1_SIZE",
+    ),
+    (
+        "IMG1_SEC",
+        "deploy_1",
+        1,
+        False,
+        "CONFIG_ESP_IMAGE1_SECONDARY_START_ADDRESS",
+        "CONFIG_ESP_IMAGE1_SIZE",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -44,15 +110,44 @@ class Partition:
 
 
 @dataclass(frozen=True)
+class Slot:
+    key: str
+    image: int
+    primary: bool
+    label: str
+    off: int
+    size: int
+    partition_off: int
+    partition_size: int
+
+    @property
+    def end(self) -> int:
+        return self.off + self.size
+
+    @property
+    def usable_size(self) -> int:
+        reserved = MCUBOOT_SLOT_TRAILER_SIZE + MCUBOOT_SLOT_PADDING_SIZE
+        return self.size - reserved if self.size > reserved else 0
+
+
+@dataclass(frozen=True)
 class Layout:
     variant: str
     flash_size: int
     bootloader_offset: int
     partition_table_offset: int
     partitions: tuple[Partition, ...]
+    slots: tuple[Slot, ...]
 
     def part(self, name: str) -> Partition:
         return next(p for p in self.partitions if p.name == name)
+
+    def slot(self, label: str) -> Slot:
+        return next(s for s in self.slots if s.label == label)
+
+    @property
+    def header_size(self) -> int:
+        return self.part("clr_0").offset - self.slot("clr_0").off
 
 
 def parse_number(text: str) -> int:
@@ -69,6 +164,19 @@ def parse_number(text: str) -> int:
     return int(value, 0) * multiplier
 
 
+def parse_config(text: str) -> dict[str, int]:
+    config: dict[str, int] = {}
+
+    for raw_line in text.splitlines():
+        for assignment in re.finditer(r"\b(CONFIG_[A-Za-z0-9_]+)=([0-9a-fA-FxXkmKM]+)\b", raw_line):
+            try:
+                config[assignment.group(1)] = parse_number(assignment.group(2))
+            except ValueError:
+                pass
+
+    return config
+
+
 def parse_csv(path: Path) -> Layout:
     match = re.search(r"_(\d+)mb\.csv$", path.name)
     if not match:
@@ -77,8 +185,6 @@ def parse_csv(path: Path) -> Layout:
     flash_size = int(match.group(1)) * 1024 * 1024
     text = path.read_text(encoding="utf-8")
     partitions: list[Partition] = []
-    bootloader_offset: int | None = None
-    partition_table_offset: int | None = None
 
     for raw_line in text.splitlines():
         comment = raw_line.find("#")
@@ -99,28 +205,51 @@ def parse_csv(path: Path) -> Layout:
                     )
                 )
 
-        match = re.search(r"CONFIG_BOOTLOADER_OFFSET_IN_FLASH=(0x[0-9a-fA-F]+)", raw_line)
-        if match:
-            bootloader_offset = int(match.group(1), 16)
-
-        match = re.search(r"CONFIG_PARTITION_TABLE_OFFSET=(0x[0-9a-fA-F]+)", raw_line)
-        if match:
-            partition_table_offset = int(match.group(1), 16)
+    config = parse_config(text)
 
     if not partitions:
         raise ValueError(f"{path}: no partition rows found")
-    if bootloader_offset is None:
-        raise ValueError(f"{path}: CONFIG_BOOTLOADER_OFFSET_IN_FLASH is not documented in the CSV")
-    if partition_table_offset is None:
-        raise ValueError(f"{path}: CONFIG_PARTITION_TABLE_OFFSET is not documented in the CSV")
+
+    required_config = {
+        "CONFIG_BOOTLOADER_OFFSET_IN_FLASH",
+        "CONFIG_PARTITION_TABLE_OFFSET",
+    }
+    for _, _, _, _, start_key, size_key in SLOT_CONFIG:
+        required_config.add(start_key)
+        required_config.add(size_key)
+
+    missing = sorted(key for key in required_config if key not in config)
+    if missing:
+        raise ValueError(f"{path}: missing required layout config: {', '.join(missing)}")
+
+    by_name = {p.name: p for p in partitions}
+    slots: list[Slot] = []
+    for key, label, image, primary, start_key, size_key in SLOT_CONFIG:
+        part = by_name.get(label)
+        if part is None:
+            # Missing partitions are reported by validate(); skip building a slot.
+            continue
+        slots.append(
+            Slot(
+                key=key,
+                image=image,
+                primary=primary,
+                label=label,
+                off=config[start_key],
+                size=config[size_key],
+                partition_off=part.offset,
+                partition_size=part.size,
+            )
+        )
 
     # The variant is the directory immediately above the CSV (esp32, esp32s3, ...).
     return Layout(
         variant=path.parent.name,
         flash_size=flash_size,
-        bootloader_offset=bootloader_offset,
-        partition_table_offset=partition_table_offset,
+        bootloader_offset=config["CONFIG_BOOTLOADER_OFFSET_IN_FLASH"],
+        partition_table_offset=config["CONFIG_PARTITION_TABLE_OFFSET"],
         partitions=tuple(partitions),
+        slots=tuple(slots),
     )
 
 
@@ -178,6 +307,65 @@ def validate(layout: Layout) -> list[str]:
         if app_part is not None and app_part.offset % 0x10000 != 0:
             errors.append(f"{app_part.name}: app partition offset must be 64 KiB aligned")
 
+    if len(layout.slots) != len(SLOT_CONFIG):
+        errors.append("not all MCUboot slots are defined")
+
+    clr_0_slot = next((slot for slot in layout.slots if slot.label == "clr_0"), None)
+    header_size = (clr_0.offset - clr_0_slot.off) if clr_0 is not None and clr_0_slot is not None else 0
+    if clr_0 is not None and clr_0_slot is not None:
+        if header_size <= 0:
+            errors.append("primary MCUboot slot must reserve the header sector before clr_0")
+        elif header_size % SECTOR_SIZE != 0:
+            errors.append("MCUboot header size must be 4 KiB aligned")
+
+    slot_ranges: list[tuple[str, int, int]] = []
+    for slot in layout.slots:
+        part = by_name.get(slot.label)
+        if part is None:
+            continue
+
+        if slot.off % SECTOR_SIZE != 0 or slot.size % SECTOR_SIZE != 0:
+            errors.append(f"MCUboot slot {slot.label}: offset and size must be 4 KiB aligned")
+        if slot.end > layout.flash_size:
+            errors.append(f"MCUboot slot {slot.label}: extends past the end of flash")
+        if slot.size <= MCUBOOT_SLOT_TRAILER_SIZE + MCUBOOT_SLOT_PADDING_SIZE:
+            errors.append(f"MCUboot slot {slot.label}: too small for trailer and padding")
+        if slot.size > MCUBOOT_MAX_IMG_SECTORS * SECTOR_SIZE:
+            errors.append(f"MCUboot slot {slot.label}: exceeds MCUBOOT_MAX_IMG_SECTORS")
+
+        if part.offset < slot.off or part.end > slot.end:
+            errors.append(f"MCUboot slot {slot.label}: does not contain partition '{slot.label}'")
+
+        if slot.image == 0:
+            if header_size > 0 and slot.size != slot.partition_size + header_size:
+                errors.append(
+                    f"MCUboot slot {slot.label}: Image 0 slot size must equal partition size plus header size"
+                )
+        else:
+            if slot.off != slot.partition_off or slot.size != slot.partition_size:
+                errors.append(
+                    f"MCUboot slot {slot.label}: Image 1 slot must match partition offset and size"
+                )
+
+        # A slot may overlap only its own ESP-IDF partition and no other slot
+        # or reserved area.
+        for other_name, other_off, other_size in occupied:
+            if other_name == slot.label:
+                continue
+            if slot.off < other_off + other_size and other_off < slot.end:
+                errors.append(f"MCUboot slot {slot.label} overlaps {other_name}")
+        for other_label, other_off, other_end in slot_ranges:
+            if slot.off < other_end and other_off < slot.end:
+                errors.append(f"MCUboot slot {slot.label} overlaps MCUboot slot {other_label}")
+
+        slot_ranges.append((slot.label, slot.off, slot.end))
+
+    if len(layout.slots) == len(SLOT_CONFIG):
+        if layout.slot("clr_0").size != layout.slot("clr_1").size:
+            errors.append("Image 0 MCUboot slot sizes must match")
+        if layout.slot("deploy_0").size != layout.slot("deploy_1").size:
+            errors.append("Image 1 MCUboot slot sizes must match")
+
     return errors
 
 
@@ -189,13 +377,6 @@ def render_header(layout: Layout, source: str) -> str:
     variant = layout.variant
     flash_mb = layout.flash_size // (1024 * 1024)
     guard = f"NF_MCUBOOT_LAYOUT_{variant.upper()}_{flash_mb}MB_H"
-
-    slots = (
-        ("NF_MCUBOOT_SLOT_IMG0_PRI", "clr_0"),
-        ("NF_MCUBOOT_SLOT_IMG0_SEC", "clr_1"),
-        ("NF_MCUBOOT_SLOT_IMG1_PRI", "deploy_0"),
-        ("NF_MCUBOOT_SLOT_IMG1_SEC", "deploy_1"),
-    )
 
     lines = [
         "//",
@@ -211,16 +392,24 @@ def render_header(layout: Layout, source: str) -> str:
         f"#define {guard}",
         "",
         "// Flash layout shared by the MCUboot bootloader and the nanoCLR runtime port.",
-        f"// MCUboot move-swap reserves the last {SECTOR_SIZE}-byte sector of every slot for its",
-        "// trailer.  *USABLE_SIZE is the value to pass to mcusign as --slot-size; it is",
-        "// NOT the physical partition size.  The image header and TLV are part of that",
+        f"// MCUboot move-swap reserves a {MCUBOOT_SLOT_TRAILER_SIZE}-byte trailer at the end of every slot,",
+        f"// plus one {MCUBOOT_SLOT_PADDING_SIZE}-byte padding sector for a swap.",
+        "// *USABLE_SIZE is the value to pass to mcusign as --slot-size; it is NOT",
+        "// the physical partition size.  The image header and TLV are part of that",
         "// usable area.",
+        "//",
+        "// For each slot, *_OFF/*_SIZE describe the MCUboot slot (including MCUboot",
+        "// header and reserved trailer) while *_PARTITION_OFF/*_PARTITION_SIZE describe",
+        "// the ESP-IDF partition table entry.  They differ for Image 0: the ESP-IDF app",
+        "// must start on a 64 KiB boundary and the MCUboot header sits just before it.",
         "",
         c_define("NF_MCUBOOT_FLASH_SIZE", layout.flash_size),
         c_define("NF_MCUBOOT_BOOTLOADER_OFFSET", layout.bootloader_offset),
         c_define("NF_MCUBOOT_PARTITION_TABLE_OFFSET", layout.partition_table_offset),
         c_define("NF_MCUBOOT_FLASH_SECTOR_SIZE", SECTOR_SIZE),
-        c_define("NF_MCUBOOT_SLOT_TRAILER_SIZE", SECTOR_SIZE),
+        c_define("NF_MCUBOOT_HEADER_SIZE", layout.header_size),
+        c_define("NF_MCUBOOT_SLOT_TRAILER_SIZE", MCUBOOT_SLOT_TRAILER_SIZE),
+        c_define("NF_MCUBOOT_SLOT_PADDING_SIZE", MCUBOOT_SLOT_PADDING_SIZE),
         "",
         f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI "{layout.part("clr_0").name}"',
         f'#define NF_MCUBOOT_PARTITION_LABEL_IMG0_SEC "{layout.part("clr_1").name}"',
@@ -229,15 +418,16 @@ def render_header(layout: Layout, source: str) -> str:
         "",
     ]
 
-    for prefix, name in slots:
-        part = layout.part(name)
-        usable = part.size - SECTOR_SIZE
+    for slot in layout.slots:
+        prefix = f"NF_MCUBOOT_SLOT_{slot.key}"
         lines.extend(
             [
-                c_define(f"{prefix}_OFF", part.offset),
-                c_define(f"{prefix}_SIZE", part.size),
-                f"#define {prefix}_USABLE_SIZE ({prefix}_SIZE - NF_MCUBOOT_SLOT_TRAILER_SIZE)",
-                f"// {usable} bytes usable per slot ({usable // 1024} KiB), including header and TLV.",
+                c_define(f"{prefix}_OFF", slot.off),
+                c_define(f"{prefix}_SIZE", slot.size),
+                c_define(f"{prefix}_PARTITION_OFF", slot.partition_off),
+                c_define(f"{prefix}_PARTITION_SIZE", slot.partition_size),
+                f"#define {prefix}_USABLE_SIZE ({prefix}_SIZE - NF_MCUBOOT_SLOT_TRAILER_SIZE - NF_MCUBOOT_SLOT_PADDING_SIZE)",
+                f"// {slot.usable_size} bytes usable per slot ({slot.usable_size // 1024} KiB), including header and TLV.",
                 "",
             ]
         )

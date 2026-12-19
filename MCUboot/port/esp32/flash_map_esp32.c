@@ -10,15 +10,20 @@
 // low-level flash backend; both backends consume the same generated layout
 // header so their slot addresses and sizes cannot drift.
 //
-// All four slots live in internal SPI flash and are exposed through the
-// ESP-IDF partition API. MCUboot move-swap reserves the final 4 KiB sector of
-// each slot for its trailer.
+// All four slots live in internal SPI flash. The ESP-IDF partition table is
+// still validated at flash_area_open(), but slot I/O uses the raw flash API:
+// an MCUboot slot may include sectors outside its ESP-IDF partition (for
+// example the Image 0 primary header sector before clr_0 and the trailer
+// sectors past clr_1). MCUboot move-swap reserves the final 8 KiB (two
+// sectors) of each slot for its trailer and app_max_size() also reserves one
+// padding sector, so the usable image size is 12 KiB below the physical slot.
 
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "esp_flash.h"
 #include "esp_flash_encrypt.h"
 #include "esp_partition.h"
 
@@ -41,6 +46,11 @@ typedef struct
     esp_partition_type_t partition_type;
     esp_partition_subtype_t partition_subtype;
     const char *partition_label;
+    // ESP-IDF partition table entry for this slot. The MCUboot slot may
+    // include sectors outside the partition, so only its offset/size are
+    // validated here; slot I/O uses base.fa_off/base.fa_size.
+    uint32_t partition_off;
+    uint32_t partition_size;
     const esp_partition_t *partition;
 } nf_esp32_flash_area_t;
 
@@ -53,6 +63,8 @@ static nf_esp32_flash_area_t s_flash_areas[] = {
         .partition_type = ESP_PARTITION_TYPE_APP,
         .partition_subtype = ESP_PARTITION_SUBTYPE_APP_OTA_0,
         .partition_label = NF_MCUBOOT_PARTITION_LABEL_IMG0_PRI,
+        .partition_off = NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_OFF,
+        .partition_size = NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_SIZE,
     },
     {
         .base = {.fa_id = FLASH_AREA_IMAGE_0_SECONDARY,
@@ -62,6 +74,8 @@ static nf_esp32_flash_area_t s_flash_areas[] = {
         .partition_type = ESP_PARTITION_TYPE_APP,
         .partition_subtype = ESP_PARTITION_SUBTYPE_APP_OTA_1,
         .partition_label = NF_MCUBOOT_PARTITION_LABEL_IMG0_SEC,
+        .partition_off = NF_MCUBOOT_SLOT_IMG0_SEC_PARTITION_OFF,
+        .partition_size = NF_MCUBOOT_SLOT_IMG0_SEC_PARTITION_SIZE,
     },
     {
         .base = {.fa_id = FLASH_AREA_IMAGE_1_PRIMARY,
@@ -71,6 +85,8 @@ static nf_esp32_flash_area_t s_flash_areas[] = {
         .partition_type = ESP_PARTITION_TYPE_DATA,
         .partition_subtype = (esp_partition_subtype_t)0x84,
         .partition_label = NF_MCUBOOT_PARTITION_LABEL_IMG1_PRI,
+        .partition_off = NF_MCUBOOT_SLOT_IMG1_PRI_PARTITION_OFF,
+        .partition_size = NF_MCUBOOT_SLOT_IMG1_PRI_PARTITION_SIZE,
     },
     {
         .base = {.fa_id = FLASH_AREA_IMAGE_1_SECONDARY,
@@ -80,6 +96,8 @@ static nf_esp32_flash_area_t s_flash_areas[] = {
         .partition_type = ESP_PARTITION_TYPE_DATA,
         .partition_subtype = (esp_partition_subtype_t)0x84,
         .partition_label = NF_MCUBOOT_PARTITION_LABEL_IMG1_SEC,
+        .partition_off = NF_MCUBOOT_SLOT_IMG1_SEC_PARTITION_OFF,
+        .partition_size = NF_MCUBOOT_SLOT_IMG1_SEC_PARTITION_SIZE,
     },
 };
 
@@ -99,8 +117,21 @@ static_assert(
         NF_MCUBOOT_SLOT_IMG1_SEC_SIZE % NF_MCUBOOT_FLASH_SECTOR_SIZE == 0,
     "all MCUboot slots must be a whole number of flash sectors");
 static_assert(
-    NF_MCUBOOT_SLOT_TRAILER_SIZE == NF_MCUBOOT_FLASH_SECTOR_SIZE,
-    "the generated layout must reserve one whole sector for each MCUboot trailer");
+    NF_MCUBOOT_SLOT_TRAILER_SIZE % NF_MCUBOOT_FLASH_SECTOR_SIZE == 0 &&
+        NF_MCUBOOT_SLOT_PADDING_SIZE % NF_MCUBOOT_FLASH_SECTOR_SIZE == 0,
+    "the generated layout must reserve whole sectors for the move-swap trailer and padding");
+static_assert(
+    NF_MCUBOOT_SLOT_IMG0_PRI_USABLE_SIZE == NF_MCUBOOT_SLOT_IMG0_SEC_USABLE_SIZE &&
+        NF_MCUBOOT_SLOT_IMG1_PRI_USABLE_SIZE == NF_MCUBOOT_SLOT_IMG1_SEC_USABLE_SIZE,
+    "swap-using-move requires equal usable slot sizes per image");
+static_assert(
+    NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_OFF >= NF_MCUBOOT_SLOT_IMG0_PRI_OFF &&
+        NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_OFF + NF_MCUBOOT_SLOT_IMG0_PRI_PARTITION_SIZE <=
+            NF_MCUBOOT_SLOT_IMG0_PRI_OFF + NF_MCUBOOT_SLOT_IMG0_PRI_SIZE &&
+        NF_MCUBOOT_SLOT_IMG0_SEC_PARTITION_OFF >= NF_MCUBOOT_SLOT_IMG0_SEC_OFF &&
+        NF_MCUBOOT_SLOT_IMG0_SEC_PARTITION_OFF + NF_MCUBOOT_SLOT_IMG0_SEC_PARTITION_SIZE <=
+            NF_MCUBOOT_SLOT_IMG0_SEC_OFF + NF_MCUBOOT_SLOT_IMG0_SEC_SIZE,
+    "Image 0 MCUboot slots must contain their ESP-IDF partitions");
 
 static bool flash_area_is_internal(const struct flash_area *area)
 {
@@ -132,28 +163,28 @@ static nf_esp32_flash_area_t *area_from_public(const struct flash_area *area)
 
 static const esp_partition_t *resolve_partition(nf_esp32_flash_area_t *area)
 {
-    if (area->partition != NULL)
+    if (area->partition == NULL)
     {
-        return area->partition;
+        const esp_partition_t *partition =
+            esp_partition_find_first(area->partition_type, area->partition_subtype, area->partition_label);
+
+        if (partition == NULL)
+        {
+            return NULL;
+        }
+
+        // The compiled-in layout and the flashed partition table must describe
+        // the same partition. Refuse to operate on a partition table built
+        // from another CSV.
+        if (partition->address != area->partition_off || partition->size != area->partition_size)
+        {
+            return NULL;
+        }
+
+        area->partition = partition;
     }
 
-    const esp_partition_t *partition =
-        esp_partition_find_first(area->partition_type, area->partition_subtype, area->partition_label);
-
-    if (partition == NULL)
-    {
-        return NULL;
-    }
-
-    // The compiled-in layout and the flashed partition table must describe the
-    // same slot. Refuse to operate on a partition table built from another CSV.
-    if (partition->address != area->base.fa_off || partition->size != area->base.fa_size)
-    {
-        return NULL;
-    }
-
-    area->partition = partition;
-    return partition;
+    return area->partition;
 }
 
 static bool flash_area_is_erased_sector_aligned(uint32_t value)
@@ -210,14 +241,17 @@ int flash_area_read(const struct flash_area *area, uint32_t off, void *dst, uint
         return -EINVAL;
     }
 
-    const esp_partition_t *partition = resolve_partition(internal_area);
-
-    if (partition == NULL || len == 0)
+    if (resolve_partition(internal_area) == NULL)
     {
-        return partition == NULL ? -ENOENT : 0;
+        return -ENOENT;
     }
 
-    return esp_partition_read(partition, off, dst, len) == ESP_OK ? 0 : -EIO;
+    if (len == 0)
+    {
+        return 0;
+    }
+
+    return esp_flash_read(NULL, dst, internal_area->base.fa_off + off, len) == ESP_OK ? 0 : -EIO;
 }
 
 int flash_area_write(const struct flash_area *area, uint32_t off, const void *src, uint32_t len)
@@ -232,9 +266,11 @@ int flash_area_write(const struct flash_area *area, uint32_t off, const void *sr
         return -EINVAL;
     }
 
-    // The ESP-IDF APIs require offsets and lengths aligned to the write block.
-    // Unaligned programming is rejected instead of being silently accepted.
-    if ((off % flash_area_align(area)) != 0 || (len % flash_area_align(area)) != 0)
+    // The raw flash APIs require offsets and lengths aligned to the write
+    // block. Unaligned programming is rejected instead of being silently
+    // accepted.
+    uint32_t align = flash_area_align(area);
+    if ((off % align) != 0 || (len % align) != 0)
     {
         return -EINVAL;
     }
@@ -245,14 +281,22 @@ int flash_area_write(const struct flash_area *area, uint32_t off, const void *sr
         return -EINVAL;
     }
 
-    const esp_partition_t *partition = resolve_partition(internal_area);
-
-    if (partition == NULL || len == 0)
+    if (resolve_partition(internal_area) == NULL)
     {
-        return partition == NULL ? -ENOENT : 0;
+        return -ENOENT;
     }
 
-    return esp_partition_write(partition, off, src, len) == ESP_OK ? 0 : -EIO;
+    if (len == 0)
+    {
+        return 0;
+    }
+
+    uint32_t address = internal_area->base.fa_off + off;
+    esp_err_t rc = esp_flash_encryption_enabled()
+                       ? esp_flash_write_encrypted(NULL, address, src, len)
+                       : esp_flash_write(NULL, src, address, len);
+
+    return rc == ESP_OK ? 0 : -EIO;
 }
 
 int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
@@ -273,9 +317,7 @@ int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
         return -EINVAL;
     }
 
-    const esp_partition_t *partition = resolve_partition(internal_area);
-
-    if (partition == NULL)
+    if (resolve_partition(internal_area) == NULL)
     {
         return -ENOENT;
     }
@@ -284,7 +326,7 @@ int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
     // erase (a 1600 KiB slot contains 400 sectors).
     while (len != 0)
     {
-        if (esp_partition_erase_range(partition, off, NF_MCUBOOT_FLASH_SECTOR_SIZE) != ESP_OK)
+        if (esp_flash_erase_region(NULL, internal_area->base.fa_off + off, NF_MCUBOOT_FLASH_SECTOR_SIZE) != ESP_OK)
         {
             return -EIO;
         }
@@ -304,7 +346,7 @@ uint32_t flash_area_align(const struct flash_area *area)
         return 1U;
     }
 
-    // esp_partition_write requires 16-byte aligned encrypted writes on the
+    // Raw flash writes require 16-byte alignment for encrypted writes on the
     // original ESP32. Unencrypted internal flash is programmed in 4-byte words.
     return esp_flash_encryption_enabled() ? 16U : 4U;
 }

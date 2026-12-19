@@ -283,10 +283,10 @@ index ee23823..628cd71 100644
      *(.data1)
      *(.sdata)
 diff --git a/boot/espressif/port/esp_loader.c b/boot/espressif/port/esp_loader.c
-index 8180bc5..0e34498 100644
+index 8180bc5..4f7ad11 100644
 --- a/boot/espressif/port/esp_loader.c
 +++ b/boot/espressif/port/esp_loader.c
-@@ -1,170 +1,66 @@
+@@ -1,170 +1,67 @@
  /*
 - * SPDX-FileCopyrightText: 2021 Espressif Systems (Shanghai) CO LTD
 + * Standard ESP-IDF application loader for nanoFramework.
@@ -460,10 +460,11 @@ index 8180bc5..0e34498 100644
 -                     load_header.lp_rtc_iram_size, load_header.lp_rtc_iram_size);
 -        load_segment(fap, load_header.lp_rtc_iram_flash_offset,
 -                     load_header.lp_rtc_iram_size, load_header.lp_rtc_iram_dest_addr);
-+    // The final 4 KiB sector of the MCUboot slot is the move-swap trailer and
-+    // is not part of the ESP-IDF application image.
-+    const uint32_t trailer_size = 0x1000U;
-+    if (hdr_offset + trailer_size >= fap->fa_size)
++    // The final two 4 KiB sectors of the MCUboot slot are the sector-aligned
++    // move-swap trailer, and app_max_size() also reserves one padding sector.
++    const uint32_t trailer_size = 0x2000U;
++    const uint32_t padding_size = 0x1000U;
++    if (hdr_offset + trailer_size + padding_size >= fap->fa_size)
 +    {
 +        bootloader_reset();
      }
@@ -475,7 +476,7 @@ index 8180bc5..0e34498 100644
 +    memset(&bs, 0, sizeof(bs));
 +    bs.app_count = 1;
 +    bs.ota[0].offset = fap->fa_off + hdr_offset;
-+    bs.ota[0].size = fap->fa_size - hdr_offset - trailer_size;
++    bs.ota[0].size = fap->fa_size - hdr_offset - trailer_size - padding_size;
  
 -    assert(entry_addr != NULL);
 -    *entry_addr = load_header.entry_addr;

@@ -229,8 +229,9 @@ bool Esp32FlashDriver_IsBlockErased(void *context, ByteAddress blockAddress, uns
     {
         memStartAdr = (uint8_t *)(esp32_flash_start_ptr + blockAddress - DEPLOYMENT_Region_StartAddress);
         // End address is the end of the exposed deployment region, not the end of
-        // the physical partition. Under MCUboot the final sector is the reserved
-        // swap-status trailer and is outside block storage.
+        // the physical partition. Under MCUboot the final sectors are the reserved
+        // swap-status trailer plus the move-swap padding sector, and are outside
+        // block storage.
         memEndAdr = (uint8_t *)(esp32_flash_start_ptr + DEPLOYMENT_Region_Size);
     }
     else
@@ -268,7 +269,7 @@ bool Esp32FlashDriver_EraseBlock(void *context, ByteAddress address)
     }
 
     // Erase only the exposed deployment region. Erasing the whole physical
-    // partition would also erase MCUboot's trailer in the reserved last sector.
+    // partition would also erase MCUboot's trailer and padding sectors.
     return (esp_partition_erase_range(g_pFlashDriver_partition, 0, DEPLOYMENT_Region_Size) == ESP_OK);
 }
 
