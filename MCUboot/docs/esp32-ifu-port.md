@@ -87,9 +87,11 @@ Recommended bootloader path (not implemented yet):
    not, the layout must be redesigned, not flashed across NVS.
 
 This is the main unresolved engineering risk. An experimental build of the
-v2.4.0 port against IDF 5.5.6 gets past CMake configuration after path updates,
-but compilation still fails on IDF 5.5 register-header and newlib header
-changes. No MCUboot bootloader binary exists yet.
+v2.4.0 port against IDF 5.5.6 gets past CMake configuration after path updates
+and fixes for the newlib configuration (`CONFIG_LIBC_NEWLIB`) and a few
+headers. Compilation still fails where IDF 5.5 moved or removed headers such as
+`soc/rtc.h`, which the old bootloader-support sources include. No MCUboot
+bootloader binary exists yet.
 
 ## Implemented on the `feature/esp32-ifu` branch
 
