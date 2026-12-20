@@ -284,6 +284,39 @@ Fixes found by these hardware tests:
   `boxedValue[1].NumericByRefConst().u4` after validating the boxed value
   header, producing the correct `8 s` on hardware.
 
+## CLR IFU update (Image 0) hardware verification (2026-12-20)
+
+CLR updates through the managed API were verified end to end via MQTT after
+fixing a flash-write guard interaction:
+
+- **Failure found:** booting a test-swapped nanoCLR (0.9.99.1001) crashed in
+  `nf_mcuboot_startup_ok()` -> `boot_set_confirmed_multi(0)` ->
+  `boot_write_image_ok()` -> `flash_area_write()` -> `esp_flash_write()`.
+  With `CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS=y`, ESP-IDF aborts
+  (`CHECK_WRITE_ADDRESS`) because the MCUboot Image 0 primary trailer
+  (`0x1AE000..0x1B0000`) lies inside `clr_0`, the **running app partition**.
+  The abort reset the CPU while the new CLR was unconfirmed, so MCUboot
+  reverted to the old CLR.
+- **Fix:** `MCUboot/port/esp32/flash_map_esp32.c` now temporarily calls
+  `esp_flash_set_dangerous_write_protection(esp_flash_default_chip, false)`
+  around its raw `esp_flash_write`/`esp_flash_erase_region` calls (restoring
+  protection afterwards). Ranges are still validated against the generated
+  MCUboot layout and the ESP-IDF partition-table match first. Host stub
+  `esp_flash_internal.h` / harness updated accordingly.
+- **Hardware result:** built signed CLR `0.9.99.1001` (1,562,055 bytes,
+  `NANOCLR_VERSION=0.9.99.1001`), uploaded via `ifu-mqtt-cli --image clr`
+  (382 chunks, 320.4 s), completed, rebooted; MCUboot move-swap took ~2.5 min;
+  new CLR booted, confirmed Image 0, deployment `1.2.2.0` loaded and app came
+  online. Status:
+  `state=idle;version=1.2.2.0;status=Confirmed;clrVersion=0.9.99.1001;clrStatus=Confirmed;clrStaged=0.9.99.1000`
+  (483.0 s total including upload). The test board is now running CLR
+  `0.9.99.1001` and deployment `1.2.2.0`.
+- MCUboot move-swap of a 1.5 MiB CLR takes ~150+ s on this board (vs seconds
+  for a 234 KiB deployment). Use a long CLI `--boot-timeout` (e.g. 900) and do
+  not reset/open COM3 during the swap; an interrupted swap reverts to the old
+  CLR and leaves the new CLR in the secondary slot.
+- Newer host harness build not recompiled here (no MSVC/VS on this workstation).
+
 ## Still pending
 
 - Paired CLR + deployment updates (`UpdateManager.RequestUpdate`) and their

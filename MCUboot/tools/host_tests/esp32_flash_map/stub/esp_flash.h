@@ -12,6 +12,8 @@ typedef int esp_err_t;
 
 typedef struct esp_flash_t esp_flash_t;
 
+extern esp_flash_t *esp_flash_default_chip;
+
 esp_err_t esp_flash_read(esp_flash_t *chip, void *buffer, uint32_t address, uint32_t length);
 esp_err_t esp_flash_write(esp_flash_t *chip, const void *buffer, uint32_t address, uint32_t length);
 esp_err_t esp_flash_write_encrypted(esp_flash_t *chip, uint32_t address, const void *buffer, uint32_t length);

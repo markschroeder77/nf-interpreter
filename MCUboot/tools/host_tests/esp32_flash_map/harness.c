@@ -24,6 +24,15 @@ static esp_partition_t g_partitions[] = {
     {ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x84, 0x3A3000, 0x5D000, "deploy_1"},
 };
 
+esp_flash_t *esp_flash_default_chip = NULL;
+
+esp_err_t esp_flash_set_dangerous_write_protection(esp_flash_t *chip, const bool protect)
+{
+    (void)chip;
+    (void)protect;
+    return ESP_OK;
+}
+
 bool esp_flash_encryption_enabled(void)
 {
     return g_encrypted;

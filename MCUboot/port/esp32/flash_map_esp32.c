@@ -25,6 +25,7 @@
 
 #include "esp_flash.h"
 #include "esp_flash_encrypt.h"
+#include "esp_flash_internal.h"
 #include "esp_partition.h"
 
 #include <mcuboot_config/mcuboot_config.h>
@@ -192,6 +193,18 @@ static bool flash_area_is_erased_sector_aligned(uint32_t value)
     return (value % NF_MCUBOOT_FLASH_SECTOR_SIZE) == 0;
 }
 
+// ESP-IDF's esp_flash_write/esp_flash_erase_region protect the currently
+// running app partition against accidental self-overwrite (and abort() when
+// CONFIG_SPI_FLASH_DANGEROUS_WRITE_ABORTS is set). The MCUboot Image 0 primary
+// trailer sits at the end of clr_0, the running app partition, so confirming
+// nanoCLR (boot_set_confirmed_multi(0) -> boot_write_image_ok) needs the
+// low-level flash API while this check is temporarily relaxed. The ranges
+// written here are validated against the generated MCUboot layout first.
+static void flash_area_set_running_app_protection(bool protect)
+{
+    (void)esp_flash_set_dangerous_write_protection(esp_flash_default_chip, protect);
+}
+
 int flash_area_open(uint8_t id, const struct flash_area **area_outp)
 {
     if (area_outp == NULL)
@@ -290,9 +303,11 @@ int flash_area_write(const struct flash_area *area, uint32_t off, const void *sr
     }
 
     uint32_t address = internal_area->base.fa_off + off;
+    flash_area_set_running_app_protection(false);
     esp_err_t rc = esp_flash_encryption_enabled()
                        ? esp_flash_write_encrypted(NULL, address, src, len)
                        : esp_flash_write(NULL, src, address, len);
+    flash_area_set_running_app_protection(true);
 
     return rc == ESP_OK ? 0 : -EIO;
 }
@@ -322,10 +337,13 @@ int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
 
     // Erase one sector at a time so the watchdog can be fed during a slot-wide
     // erase (a 1600 KiB slot contains 400 sectors).
+    flash_area_set_running_app_protection(false);
+
     while (len != 0)
     {
         if (esp_flash_erase_region(NULL, internal_area->base.fa_off + off, NF_MCUBOOT_FLASH_SECTOR_SIZE) != ESP_OK)
         {
+            flash_area_set_running_app_protection(true);
             return -EIO;
         }
 
@@ -333,6 +351,8 @@ int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
         len -= NF_MCUBOOT_FLASH_SECTOR_SIZE;
         MCUBOOT_WATCHDOG_FEED();
     }
+
+    flash_area_set_running_app_protection(true);
 
     return 0;
 }
